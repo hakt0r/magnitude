@@ -1,0 +1,288 @@
+{
+  "target": "o5",
+  "resolved": {
+    "im_start": {
+      "token_id": 248045,
+      "display_name": "<|im_start|>",
+      "raw_token": "<|im_start|>",
+      "token_type": 3
+    },
+    "im_end": {
+      "token_id": 248046,
+      "display_name": "<|im_end|>",
+      "raw_token": "<|im_end|>",
+      "token_type": 3
+    },
+    "audio_start": {
+      "token_id": 248070,
+      "display_name": "<|audio_start|>",
+      "raw_token": "<|audio_start|>",
+      "token_type": 3
+    },
+    "audio_end": {
+      "token_id": 248071,
+      "display_name": "<|audio_end|>",
+      "raw_token": "<|audio_end|>",
+      "token_type": 3
+    },
+    "unit_start": {
+      "token_id": 248094,
+      "display_name": "<unit>",
+      "raw_token": "<unit>",
+      "token_type": 3
+    },
+    "unit_end": {
+      "token_id": 248095,
+      "display_name": "</unit>",
+      "raw_token": "</unit>",
+      "token_type": 3
+    },
+    "user_video_slot_start": {
+      "token_id": 248144,
+      "display_name": "<user_video_slot>",
+      "raw_token": "<user_video_slot>",
+      "token_type": 3
+    },
+    "user_video_slot_end": {
+      "token_id": 248145,
+      "display_name": "</user_video_slot>",
+      "raw_token": "</user_video_slot>",
+      "token_type": 3
+    },
+    "image_start": {
+      "token_id": 248078,
+      "display_name": "<image>",
+      "raw_token": "<image>",
+      "token_type": 3
+    },
+    "image_placeholder": {
+      "token_id": 248077,
+      "display_name": "<|image_placeholder|>",
+      "raw_token": "<unk>",
+      "token_type": 3
+    },
+    "image_end": {
+      "token_id": 248079,
+      "display_name": "</image>",
+      "raw_token": "</image>",
+      "token_type": 3
+    },
+    "slice_start": {
+      "token_id": 248088,
+      "display_name": "<slice>",
+      "raw_token": "<slice>",
+      "token_type": 3
+    },
+    "slice_end": {
+      "token_id": 248089,
+      "display_name": "</slice>",
+      "raw_token": "</slice>",
+      "token_type": 3
+    },
+    "user_audio_slot_start": {
+      "token_id": 248146,
+      "display_name": "<user_audio_slot>",
+      "raw_token": "<user_audio_slot>",
+      "token_type": 3
+    },
+    "audio_placeholder": {
+      "token_id": 248096,
+      "display_name": "<|audio_placeholder|>",
+      "raw_token": "<|audio|>",
+      "token_type": 3
+    },
+    "user_audio_slot_end": {
+      "token_id": 248147,
+      "display_name": "</user_audio_slot>",
+      "raw_token": "</user_audio_slot>",
+      "token_type": 3
+    },
+    "input_event_slot_start": {
+      "token_id": 248148,
+      "display_name": "<input_event_slot>",
+      "raw_token": "<input_event_slot>",
+      "token_type": 3
+    },
+    "input_event_slot_end": {
+      "token_id": 248149,
+      "display_name": "</input_event_slot>",
+      "raw_token": "</input_event_slot>",
+      "token_type": 3
+    },
+    "tool_response_start": {
+      "token_id": 248066,
+      "display_name": "<tool_response>",
+      "raw_token": "<tool_response>",
+      "token_type": 4
+    },
+    "tool_response_end": {
+      "token_id": 248067,
+      "display_name": "</tool_response>",
+      "raw_token": "</tool_response>",
+      "token_type": 4
+    },
+    "tool_response_event_start": {
+      "token_id": 248150,
+      "display_name": "<tool_response_event>",
+      "raw_token": "<tool_response_event>",
+      "token_type": 3
+    },
+    "tool_response_event_end": {
+      "token_id": 248151,
+      "display_name": "</tool_response_event>",
+      "raw_token": "</tool_response_event>",
+      "token_type": 3
+    },
+    "standalone_event_start": {
+      "token_id": 248157,
+      "display_name": "<standalone_event>",
+      "raw_token": "<standalone_event>",
+      "token_type": 3
+    },
+    "standalone_event_end": {
+      "token_id": 248158,
+      "display_name": "</standalone_event>",
+      "raw_token": "</standalone_event>",
+      "token_type": 3
+    },
+    "tool_call_id_start": {
+      "token_id": 248152,
+      "display_name": "<tool_call_id>",
+      "raw_token": "<tool_call_id>",
+      "token_type": 3
+    },
+    "tool_call_id_end": {
+      "token_id": 248153,
+      "display_name": "</tool_call_id>",
+      "raw_token": "</tool_call_id>",
+      "token_type": 3
+    },
+    "tool_started": {
+      "token_id": 248154,
+      "display_name": "<|tool_started|>",
+      "raw_token": "<|tool_started|>",
+      "token_type": 3
+    },
+    "event_budget_reached": {
+      "token_id": 248155,
+      "display_name": "<|event_budget_reached|>",
+      "raw_token": "<|event_budget_reached|>",
+      "token_type": 3
+    },
+    "tool_response_streaming": {
+      "token_id": 248156,
+      "display_name": "<|tool_response_streaming|>",
+      "raw_token": "<|tool_response_streaming|>",
+      "token_type": 3
+    },
+    "ai_spoken_slot_start": {
+      "token_id": 248159,
+      "display_name": "<ai_spoken_slot>",
+      "raw_token": "<ai_spoken_slot>",
+      "token_type": 3
+    },
+    "ai_spoken_slot_end": {
+      "token_id": 248160,
+      "display_name": "</ai_spoken_slot>",
+      "raw_token": "</ai_spoken_slot>",
+      "token_type": 3
+    },
+    "listen": {
+      "token_id": 248102,
+      "display_name": "<|listen|>",
+      "raw_token": "<|listen|>",
+      "token_type": 3
+    },
+    "speak": {
+      "token_id": 248103,
+      "display_name": "<|speak|>",
+      "raw_token": "<|speak|>",
+      "token_type": 3
+    },
+    "spoken_slot_eos": {
+      "token_id": 248114,
+      "display_name": "<|spoken_slot_eos|>",
+      "raw_token": "<|chunk_eos|>",
+      "token_type": 3
+    },
+    "spoken_turn_eos": {
+      "token_id": 248143,
+      "display_name": "<|spoken_turn_eos|>",
+      "raw_token": "<|turn_eos|>",
+      "token_type": 3
+    },
+    "tts_pad": {
+      "token_id": 248117,
+      "display_name": "<|tts_pad|>",
+      "raw_token": "<|tts_pad|>",
+      "token_type": 3
+    },
+    "ai_non_spoken_slot_start": {
+      "token_id": 248161,
+      "display_name": "<ai_non_spoken_slot>",
+      "raw_token": "<ai_non_spoken_slot>",
+      "token_type": 3
+    },
+    "ai_non_spoken_slot_end": {
+      "token_id": 248162,
+      "display_name": "</ai_non_spoken_slot>",
+      "raw_token": "</ai_non_spoken_slot>",
+      "token_type": 3
+    },
+    "no_action": {
+      "token_id": 248163,
+      "display_name": "<|no_action|>",
+      "raw_token": "<|no_action|>",
+      "token_type": 3
+    },
+    "think_start": {
+      "token_id": 248068,
+      "display_name": "<think>",
+      "raw_token": "<think>",
+      "token_type": 4
+    },
+    "think_end": {
+      "token_id": 248069,
+      "display_name": "</think>",
+      "raw_token": "</think>",
+      "token_type": 4
+    },
+    "tool_call_start": {
+      "token_id": 248058,
+      "display_name": "<tool_call>",
+      "raw_token": "<tool_call>",
+      "token_type": 4
+    },
+    "tool_call_end": {
+      "token_id": 248059,
+      "display_name": "</tool_call>",
+      "raw_token": "</tool_call>",
+      "token_type": 4
+    },
+    "non_spoken_eos": {
+      "token_id": 248164,
+      "display_name": "<|non_spoken_eos|>",
+      "raw_token": "<|non_spoken_eos|>",
+      "token_type": 3
+    },
+    "non_spoken_budget_reached": {
+      "token_id": 248165,
+      "display_name": "<|non_spoken_budget_reached|>",
+      "raw_token": "<|non_spoken_budget_reached|>",
+      "token_type": 3
+    },
+    "non_spoken_hold": {
+      "token_id": 248166,
+      "display_name": "<|non_spoken_hold|>",
+      "raw_token": "<|non_spoken_hold|>",
+      "token_type": 3
+    },
+    "non_spoken_abort": {
+      "token_id": 248167,
+      "display_name": "<|non_spoken_abort|>",
+      "raw_token": "<|non_spoken_abort|>",
+      "token_type": 3
+    }
+  },
+  "missing": []
+}
