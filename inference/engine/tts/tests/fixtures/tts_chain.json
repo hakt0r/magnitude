@@ -1,0 +1,41 @@
+{
+  "audio_tokens": [
+    3704,
+    6486,
+    6486,
+    4299,
+    2112,
+    60,
+    2193,
+    5109,
+    5835,
+    5832
+  ],
+  "description": "synthetic condition (seeded LLM hidden) -> greedy TTS tokens -> token2wav",
+  "duration_s": 0.4,
+  "flow_noise_seed": 0,
+  "hidden_scale": 0.5,
+  "hidden_seed": 2026,
+  "hidden_shape": [
+    4,
+    2048
+  ],
+  "hift_seed": 456,
+  "max_abs": 0.03673319146037102,
+  "mel_shape": [
+    1,
+    80,
+    20
+  ],
+  "n_timesteps": 5,
+  "rms": 0.006044607994238643,
+  "sample_rate": 24000,
+  "samples": 9600,
+  "sha256_float32_le": "efaafa67624632631848f28f6716499e7bc55de139047ed9e0cac17d3b3f0741",
+  "text_ids": [
+    10,
+    20,
+    30,
+    40
+  ]
+}

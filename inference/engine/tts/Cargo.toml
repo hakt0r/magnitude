@@ -1,0 +1,15 @@
+[package]
+name = "magnitude-tts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+magnitude-artifacts = { path = "../artifacts" }
+
+[dev-dependencies]
+magnitude-token2wav = { path = "../token2wav" }
+serde_json.workspace = true
+
+[lints]
+workspace = true
