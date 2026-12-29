@@ -2217,6 +2217,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "magnitude-audio-encoder"
+version = "0.1.0"
+dependencies = [
+ "magnitude-artifacts",
+]
+
+[[package]]
 name = "magnitude-batching"
 version = "0.1.0"
 dependencies = [

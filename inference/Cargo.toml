@@ -6,6 +6,7 @@ members = [
   "ggml",
   "engine",
   "engine/artifacts",
+  "engine/audio-encoder",
   "engine/chat",
   "engine/duplex",
   "engine/generation",
@@ -219,6 +220,12 @@ debug = "line-tables-only"
 opt-level = 3
 
 [profile.dev.package.magnitude-line-kernels]
+opt-level = 3
+
+[profile.dev.package.magnitude-audio-encoder]
+opt-level = 3
+
+[profile.test.package.magnitude-audio-encoder]
 opt-level = 3
 
 [profile.dev.package.seismic-lang]

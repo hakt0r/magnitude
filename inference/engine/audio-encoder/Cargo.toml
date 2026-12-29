@@ -1,0 +1,11 @@
+[package]
+name = "magnitude-audio-encoder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+magnitude-artifacts = { path = "../artifacts" }
+
+[lints]
+workspace = true
