@@ -6354,6 +6354,7 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
             draft: None,
         };
         assert_eq!(
@@ -6705,6 +6706,7 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
             draft: None,
         };
         let pkg = magnitude_executor::fixtures::tiny_manifest(&def);

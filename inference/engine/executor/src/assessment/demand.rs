@@ -1286,6 +1286,7 @@ pub(crate) mod tests {
             inputs: magnitude_family_contracts::InputSemantics { coordinate_axes: 1 },
             decoder,
             head: None,
+            audio: None,
             draft: None,
             vision: None,
         };

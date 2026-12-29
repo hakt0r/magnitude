@@ -13,7 +13,11 @@ use magnitude_family_contracts::{
 };
 use magnitude_family_qwen::describe_projector;
 use magnitude_family_qwen::inputs::{QwenImageTokens, QwenInputAdapter};
-use magnitude_family_qwen35::{Architecture, FAMILY_IDS, inspect_components, recognize};
+mod common;
+
+use magnitude_family_qwen35::{
+    Architecture, FAMILY_IDS, inspect_components, inspect_components_with, recognize,
+};
 
 fn directory(routed: bool) -> Directory {
     let architecture = if routed { "qwen35moe" } else { "qwen35" };
@@ -1546,4 +1550,37 @@ fn minicpm_canvas_input_mixed_image_and_literal_markers_and_malformed_layouts() 
             .unwrap_err(),
         InputPreparationError::InputAlignment
     );
+}
+
+#[test]
+fn audio_component_is_optional_and_must_match_the_decoder_width() {
+    let target = directory(false);
+    let identity = PackageIdentity {
+        target: ArtifactIdentity([0; 32]),
+        projector: None,
+    };
+    let spec = common::AudioSpec {
+        hidden: 8,
+        layers: 1,
+        heads: 2,
+        ffn: 16,
+        output_hidden: 8,
+        ..Default::default()
+    };
+    let audio = common::audio_header(&spec);
+    let definition = inspect_components_with(&target, None, Some(&audio), identity.clone()).unwrap();
+    assert_eq!(definition.audio.as_ref().unwrap().blocks.len(), 1);
+    assert_eq!(
+        definition.audio.as_ref().unwrap().output_hidden,
+        definition.decoder.hidden
+    );
+    assert!(inspect_components_with(&target, None, None, identity.clone())
+        .unwrap()
+        .audio
+        .is_none());
+    let wrong = common::audio_header(&common::AudioSpec {
+        output_hidden: 16,
+        ..spec
+    });
+    assert!(inspect_components_with(&target, None, Some(&wrong), identity).is_err());
 }

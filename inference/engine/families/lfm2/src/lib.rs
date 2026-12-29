@@ -550,6 +550,7 @@ pub fn inspect_components(
         },
         head: None,
         vision,
+        audio: None,
         draft: None,
     };
     definition

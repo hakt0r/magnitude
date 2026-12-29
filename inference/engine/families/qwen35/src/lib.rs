@@ -137,6 +137,16 @@ pub fn inspect_components(
     projector: Option<&Directory>,
     identity: PackageIdentity,
 ) -> Result<ModelDefinition, Error> {
+    inspect_components_with(directory, projector, None, identity)
+}
+
+/// Inspect a target with optional vision and audio components.
+pub fn inspect_components_with(
+    directory: &Directory,
+    projector: Option<&Directory>,
+    audio: Option<&Directory>,
+    identity: PackageIdentity,
+) -> Result<ModelDefinition, Error> {
     let architecture = recognize(directory)?;
     let family_id = architecture.family_id();
     let m = Metadata::new(directory, family_id);
@@ -230,6 +240,9 @@ pub fn inspect_components(
             }
         })
         .transpose()?;
+    let audio = audio
+        .map(|audio| minicpm::audio::describe_audio(audio))
+        .transpose()?;
     let definition = ModelDefinition {
         family: FamilyId(family_id.into()),
         artifact_identity: identity,
@@ -257,6 +270,7 @@ pub fn inspect_components(
         },
         head,
         vision,
+        audio,
         draft: None,
     };
     definition

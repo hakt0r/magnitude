@@ -4188,6 +4188,7 @@ mod tests {
             inputs: InputSemantics { coordinate_axes: 1 },
             decoder: decoder.clone(),
             head: None,
+            audio: None,
             draft: None,
             vision: None,
         };

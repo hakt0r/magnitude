@@ -210,6 +210,7 @@ fn routed_mtp_fixture() -> (ModelDefinition, PackageManifest) {
         },
         head: Some(head),
         vision: None,
+        audio: None,
         draft: None,
     };
 

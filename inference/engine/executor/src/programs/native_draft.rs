@@ -7277,6 +7277,7 @@ mod composition_tests {
             },
             head: None,
             vision: None,
+            audio: None,
             draft: Some(DraftDefinition {
                 method: DraftMethod::DSpark {
                     markov: MarkovHead::Bilinear {

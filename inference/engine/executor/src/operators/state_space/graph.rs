@@ -604,6 +604,7 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
             draft: None,
         };
         let manifest = PackageManifest {

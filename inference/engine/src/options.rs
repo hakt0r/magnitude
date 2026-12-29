@@ -1378,6 +1378,7 @@ pub(crate) mod tests {
             },
             head,
             vision: None,
+            audio: None,
             draft: None,
         }
     }

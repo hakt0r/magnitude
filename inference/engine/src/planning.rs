@@ -5726,6 +5726,7 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
             draft: None,
         };
         let pkg = streamed_experts_manifest(&definition);
