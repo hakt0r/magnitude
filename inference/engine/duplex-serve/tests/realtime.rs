@@ -7,7 +7,6 @@ use axum::body::Body;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use magnitude_duplex_runtime::InputEvent;
-use magnitude_duplex_serve::audio::{encode_f32_base64, FIRST_UNIT_SAMPLES, UNIT_SAMPLES};
 use magnitude_duplex_serve::router;
 use serde_json::{json, Value};
 use tokio_tungstenite::connect_async;
@@ -73,23 +72,11 @@ fn realtime_websocket_session_lifecycle_and_events() {
         .0;
         init_session(&mut ws).await;
 
-        let first_half = encode_f32_base64(&vec![0.05f32; 10_000]);
         send_json(
             &mut ws,
             json!({
                 "type": "input.append",
-                "input": { "input_id": "u1", "audio_base64": first_half },
-            }),
-        )
-        .await;
-        expect_silence(&mut ws, 200).await;
-
-        let remainder = encode_f32_base64(&vec![0.05f32; FIRST_UNIT_SAMPLES - 10_000]);
-        send_json(
-            &mut ws,
-            json!({
-                "type": "input.append",
-                "input": { "input_id": "u1b", "audio_base64": remainder },
+                "input": { "input_id": "u1" },
             }),
         )
         .await;
@@ -108,13 +95,12 @@ fn realtime_websocket_session_lifecycle_and_events() {
             "response.tool_call.done",
             "response.spoken.delta",
             "response.spoken.end",
-            "response.output.delta",
             "response.non_spoken.end",
             "response.unit.committed",
         ] {
             assert!(types.contains(&wanted), "missing event {wanted}: {types:?}");
         }
-        assert_eq!(events[0]["has_audio"], true);
+        assert_eq!(events[0]["has_audio"], false);
         let done = events
             .iter()
             .find(|event| event["type"] == "response.tool_call.done")
@@ -122,22 +108,11 @@ fn realtime_websocket_session_lifecycle_and_events() {
         let call_id = done["tool_call_id"].as_str().unwrap().to_owned();
         assert_eq!(done["name"], "get_weather");
         assert_eq!(done["arguments"]["city"], "Berlin");
-        let audio = events
-            .iter()
-            .find(|event| event["type"] == "response.output.delta")
-            .unwrap();
-        assert_eq!(audio["kind"], "audio");
-        assert_eq!(audio["sample_rate"], 24_000);
-        assert_eq!(audio["samples"], 3);
         let committed = events.last().unwrap();
         assert_eq!(committed["unit"], 0);
         assert_eq!(committed["text"], "Hello, let me check.");
         assert_eq!(committed["timings"]["total_ms"], 10.0);
-        assert_eq!(committed["audio_samples"], 3);
         assert_eq!(committed["tool_calls"][0]["tool_call_id"], call_id);
-
-        let first_record = recorded.lock().unwrap()[0].clone();
-        assert_eq!(first_record.pcm, Some(FIRST_UNIT_SAMPLES));
 
         send_json(
             &mut ws,
@@ -167,7 +142,6 @@ fn realtime_websocket_session_lifecycle_and_events() {
         assert_eq!(committed["decision"], "binary_listen");
 
         let second_record = recorded.lock().unwrap()[1].clone();
-        assert_eq!(second_record.pcm, None);
         assert_eq!(
             second_record.events[0],
             InputEvent::ToolResponse {
@@ -176,13 +150,24 @@ fn realtime_websocket_session_lifecycle_and_events() {
             }
         );
 
-        let mut active = ws;
-        send_json(&mut active, json!({ "type": "session.close" })).await;
-        let closed = recv_json(&mut active).await.unwrap();
+        send_json(
+            &mut ws,
+            json!({
+                "type": "input.append",
+                "input": { "input_id": "audio", "audio_base64": "AAAA" },
+            }),
+        )
+        .await;
+        let error = recv_json(&mut ws).await.unwrap();
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["error"]["code"], "unsupported_component");
+
+        send_json(&mut ws, json!({ "type": "session.close" })).await;
+        let closed = recv_json(&mut ws).await.unwrap();
         assert_eq!(closed["type"], "session.closed");
         assert_eq!(closed["reason"], "client_closed");
         loop {
-            match tokio::time::timeout(Duration::from_secs(5), active.next()).await {
+            match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
                 Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) | Err(_) => break,
                 Ok(Some(Ok(_))) => continue,
                 Ok(Some(Err(_))) => break,
@@ -194,7 +179,7 @@ fn realtime_websocket_session_lifecycle_and_events() {
 }
 
 #[test]
-fn multi_unit_append_emits_each_unit_with_events_on_the_first() {
+fn multi_event_append_emits_one_unit_with_the_events_on_the_first() {
     let runtime = seismic_threads_tokio::runtime().unwrap();
     runtime.block_on(Box::pin(async {
         let recorded = Arc::new(Mutex::new(Vec::new()));
@@ -208,38 +193,45 @@ fn multi_unit_append_emits_each_unit_with_events_on_the_first() {
             .0;
         init_session(&mut ws).await;
 
-        let audio = encode_f32_base64(&vec![0.0f32; FIRST_UNIT_SAMPLES + UNIT_SAMPLES]);
         send_json(
             &mut ws,
             json!({
                 "type": "input.append",
                 "input": {
                     "input_id": "multi",
-                    "audio_base64": audio,
                     "event": { "type": "standalone_event", "content": "note" },
                 },
             }),
         )
         .await;
         let first = collect_until_committed(&mut ws).await;
-        let second = collect_until_committed(&mut ws).await;
         assert_eq!(first[0]["type"], "response.unit.started");
         assert_eq!(first[0]["unit"], 0);
         assert_eq!(first[0]["standalone_events"].as_array().unwrap().len(), 1);
         assert_eq!(first.last().unwrap()["type"], "response.unit.committed");
         assert_eq!(first.last().unwrap()["unit"], 0);
+
+        send_json(
+            &mut ws,
+            json!({
+                "type": "input.append",
+                "input": { "input_id": "second" },
+            }),
+        )
+        .await;
+        let second = collect_until_committed(&mut ws).await;
         assert_eq!(second[0]["type"], "response.unit.started");
         assert_eq!(second[0]["unit"], 1);
         assert_eq!(second[0]["standalone_events"].as_array().unwrap().len(), 0);
         assert_eq!(second.last().unwrap()["type"], "response.unit.committed");
         assert_eq!(second.last().unwrap()["unit"], 1);
-        let lengths: Vec<_> = recorded
+        let events: Vec<_> = recorded
             .lock()
             .unwrap()
             .iter()
-            .map(|entry| entry.pcm)
+            .map(|entry| entry.events.len())
             .collect();
-        assert_eq!(lengths, vec![Some(FIRST_UNIT_SAMPLES), Some(UNIT_SAMPLES)]);
+        assert_eq!(events, vec![1, 0]);
 
         send_json(&mut ws, json!({ "type": "session.close" })).await;
         let closed = recv_json(&mut ws).await.unwrap();
@@ -316,7 +308,7 @@ async fn busy_second_closes(address: std::net::SocketAddr) {
         &mut ws,
         json!({
             "type": "session.init",
-            "payload": { "generate_audio": false },
+            "payload": {},
         }),
     )
     .await;

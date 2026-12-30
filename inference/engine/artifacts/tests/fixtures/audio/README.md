@@ -1,6 +1,6 @@
 # MiniCPM-o 5.5 audio mel fixtures
 
-Copied verbatim from `/home/anx/Code/jsrex/minicpm-ref/oracle/golden_audio.npz`
+Copied verbatim from the reference Python golden oracle `golden_audio.npz`
 and the GGUF metadata key `filters` of
 `/run/media/anx/a5dbde64-96a7-438a-bc5f-276e1e6741ee/ai/huggingface/hub/models--openbmb--MiniCPM-o-5_5-gguf/snapshots/409762fc4236f3ed9b1e32bbcd68522a6ca4817f/audio/MiniCPM-o-5_5-audio-F16.gguf`
 (reshaped row-major to `[80, 201]`).

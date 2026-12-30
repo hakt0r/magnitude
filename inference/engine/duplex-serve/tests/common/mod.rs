@@ -16,7 +16,6 @@ pub type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Debug, Clone)]
 pub struct Recorded {
-    pub pcm: Option<usize>,
     pub events: Vec<InputEvent>,
 }
 
@@ -26,15 +25,8 @@ pub struct StubBackend {
 }
 
 impl SessionBackend for StubBackend {
-    fn process_unit(
-        &mut self,
-        pcm: Option<&[f32]>,
-        events: Vec<InputEvent>,
-    ) -> Result<UnitResult, String> {
-        self.recorded.lock().unwrap().push(Recorded {
-            pcm: pcm.map(<[f32]>::len),
-            events,
-        });
+    fn process_unit(&mut self, events: Vec<InputEvent>) -> Result<UnitResult, String> {
+        self.recorded.lock().unwrap().push(Recorded { events });
         let unit_index = self.units;
         self.units += 1;
         Ok(if unit_index == 0 {
@@ -51,10 +43,7 @@ impl SessionBackend for StubBackend {
 
 pub fn timings() -> UnitTimings {
     UnitTimings {
-        audio_encode_ms: 1.0,
         llm_ms: 2.0,
-        tts_ms: 3.0,
-        token2wav_ms: 4.0,
         total_ms: 10.0,
     }
 }
@@ -81,8 +70,7 @@ pub fn first_unit() -> UnitResult {
             error: None,
         }],
         spans: Vec::new(),
-        audio: vec![0.25, -0.5, 0.75],
-        audio_tokens: 3,
+        spoken_entries: Vec::new(),
         position_after: 10,
         timings: timings(),
     }
@@ -103,8 +91,7 @@ pub fn listen_unit(unit_index: usize) -> UnitResult {
         think_text: String::new(),
         tool_calls: Vec::new(),
         spans: Vec::new(),
-        audio: Vec::new(),
-        audio_tokens: 0,
+        spoken_entries: Vec::new(),
         position_after: 20,
         timings: timings(),
     }
@@ -176,7 +163,6 @@ pub async fn init_session(ws: &mut Client) {
             "payload": {
                 "system_prompt": "You are a duplex test assistant.",
                 "tools": [weather_tool()],
-                "generate_audio": false,
             },
         }),
     )

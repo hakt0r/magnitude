@@ -2,8 +2,6 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use magnitude_artifacts::Package;
-use magnitude_audio_encoder::{AudioEncoder, StreamingState};
-use magnitude_duplex::TtsPadProtocol;
 use magnitude_engine::composition::EngineConfiguration;
 use magnitude_engine::options::{ModelMethod, ModelPolicy, PackageOptions, ProjectorSelection};
 use magnitude_executor::platform::ReleaseRate;
@@ -11,12 +9,10 @@ use magnitude_executor::{Demand, ExecutionPath, Sampling, SelectSpec, Shaping, W
 use magnitude_scheduler::{PrefillAllowance, ServiceLimits};
 use magnitude_state::KvCodec;
 
-use crate::audio_out::{validate_paths, AudioOutput, Synthesized};
 use crate::config::DuplexRuntimeConfig;
 use crate::direct::{DirectDomain, StepOutcome};
 use crate::error::{Error, Result};
 use crate::protocol::{DuplexProtocol, SpanTracker};
-use crate::unit::SpokenEntry;
 use crate::vocab::Vocab;
 
 pub struct DuplexRuntime {
@@ -24,9 +20,6 @@ pub struct DuplexRuntime {
     pub(crate) protocol: DuplexProtocol,
     pub(crate) domain: DirectDomain,
     pub(crate) config: DuplexRuntimeConfig,
-    pub(crate) audio_encoder: Option<AudioEncoder>,
-    pub(crate) audio_stream: Option<StreamingState>,
-    pub(crate) audio_out: Option<AudioOutput>,
     pub(crate) spans: SpanTracker,
     pub(crate) unit_index: usize,
 }
@@ -79,58 +72,11 @@ impl DuplexRuntime {
             config.tools.clone(),
             config.tool_serializer,
         );
-        let (audio_encoder, audio_stream) = match &config.audio_encoder {
-            Some(path) => {
-                let encoder = AudioEncoder::open(path)?;
-                if encoder.dims().output_hidden != domain.hidden() {
-                    return Err(Error::config(format!(
-                        "audio encoder emits {} values per token, expected the model hidden width {}",
-                        encoder.dims().output_hidden,
-                        domain.hidden()
-                    )));
-                }
-                let state = encoder.streaming_state()?;
-                (Some(encoder), Some(state))
-            }
-            None => (None, None),
-        };
-        let audio_out = if config.audio_out {
-            if domain.hidden() != magnitude_tts::LLM_DIM {
-                return Err(Error::config(format!(
-                    "audio output requires hidden width {}, model has {}",
-                    magnitude_tts::LLM_DIM,
-                    domain.hidden()
-                )));
-            }
-            let tts = config
-                .tts
-                .as_deref()
-                .ok_or_else(|| Error::config("audio output requires a TTS GGUF"))?;
-            let token2wav_dir = config
-                .token2wav_dir
-                .as_deref()
-                .ok_or_else(|| Error::config("audio output requires a token2wav directory"))?;
-            validate_paths(tts, token2wav_dir)?;
-            let append_text_eos = config.fsm_config.tts_pad_protocol != TtsPadProtocol::Legacy;
-            Some(AudioOutput::open(
-                tts,
-                config.tts_projector.as_deref(),
-                token2wav_dir,
-                config.tts_sampling.clone(),
-                config.token2wav_policy.clone(),
-                append_text_eos,
-            )?)
-        } else {
-            None
-        };
         let mut runtime = Self {
             vocab,
             protocol,
             domain,
             config,
-            audio_encoder,
-            audio_stream,
-            audio_out,
             spans: SpanTracker::new(),
             unit_index: 0,
         };
@@ -153,64 +99,6 @@ impl DuplexRuntime {
 
     pub fn protocol_label(&self) -> String {
         self.protocol.step_label()
-    }
-
-    pub fn reset_audio_stream(&mut self) {
-        if let Some(state) = self.audio_stream.as_mut() {
-            state.reset();
-        }
-    }
-
-    pub(crate) fn audio_embeddings(&mut self, pcm: Option<&[f32]>) -> Result<Option<Vec<f32>>> {
-        let Some(pcm) = pcm else {
-            return Ok(None);
-        };
-        let encoder = self
-            .audio_encoder
-            .as_ref()
-            .ok_or_else(|| Error::config("audio input requires a configured audio encoder"))?;
-        let state = self
-            .audio_stream
-            .as_mut()
-            .ok_or_else(|| Error::config("the audio encoder has no streaming state"))?;
-        let unit = encoder
-            .push_streaming_unit(state, pcm)?
-            .ok_or_else(|| Error::config("the audio chunk did not complete one streaming unit"))?;
-        let hidden = self.domain.hidden();
-        if unit.tokens != magnitude_duplex::AUDIO_PLACEHOLDERS_PER_UNIT
-            || unit.embeddings.len() != unit.tokens * hidden
-        {
-            return Err(Error::audio_mismatch(
-                unit.tokens,
-                unit.embeddings.len(),
-                hidden,
-            ));
-        }
-        Ok(Some(unit.embeddings))
-    }
-
-    pub(crate) fn synthesize_audio(
-        &mut self,
-        entries: &mut [SpokenEntry],
-        turn_eos: bool,
-    ) -> Result<Synthesized> {
-        let Some(output) = self.audio_out.as_mut() else {
-            return Ok(Synthesized::silent());
-        };
-        if entries.is_empty() && !turn_eos {
-            return Ok(Synthesized::silent());
-        }
-        let mut prepared = Vec::with_capacity(entries.len());
-        for entry in entries.iter() {
-            let hidden = entry.hidden.clone().ok_or_else(|| {
-                Error::domain(format!(
-                    "spoken token {} has no captured hidden row",
-                    entry.token
-                ))
-            })?;
-            prepared.push((entry.token, hidden));
-        }
-        output.synthesize(&prepared, turn_eos)
     }
 
     pub(crate) fn feed_plain(&mut self, tokens: &[u32]) -> Result<()> {

@@ -14,10 +14,6 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = "You are operating in duplex Agent mode.
 pub struct ServerConfig {
     pub model: PathBuf,
     pub served_model: String,
-    pub audio_encoder: Option<PathBuf>,
-    pub tts: Option<PathBuf>,
-    pub tts_projector: Option<PathBuf>,
-    pub token2wav_dir: Option<PathBuf>,
     pub device: DeviceRequest,
     pub context_tokens: usize,
     pub weight_bound: Option<WeightBound>,
@@ -32,10 +28,6 @@ impl ServerConfig {
         Self {
             model: model.into(),
             served_model: "minicpm-o5-5-realtime".to_owned(),
-            audio_encoder: None,
-            tts: None,
-            tts_projector: None,
-            token2wav_dir: None,
             device: DeviceRequest::Automatic,
             context_tokens: 8192,
             weight_bound: None,
@@ -46,43 +38,12 @@ impl ServerConfig {
         }
     }
 
-    pub fn has_audio_out(&self) -> bool {
-        self.tts.is_some() && self.token2wav_dir.is_some()
-    }
-
     pub fn validate(&self) -> Result<(), String> {
         if !self.model.is_file() {
             return Err(format!(
                 "model GGUF does not exist: {}",
                 self.model.display()
             ));
-        }
-        if let Some(encoder) = &self.audio_encoder {
-            if !encoder.is_file() {
-                return Err(format!(
-                    "audio encoder GGUF does not exist: {}",
-                    encoder.display()
-                ));
-            }
-        }
-        if let Some(projector) = &self.tts_projector {
-            if !projector.is_file() {
-                return Err(format!(
-                    "TTS projector GGUF does not exist: {}",
-                    projector.display()
-                ));
-            }
-        }
-        if self.tts.is_some() != self.token2wav_dir.is_some() {
-            return Err("audio output needs both a TTS GGUF and a token2wav directory".into());
-        }
-        if let Some(dir) = &self.token2wav_dir {
-            if !dir.is_dir() {
-                return Err(format!(
-                    "token2wav directory does not exist: {}",
-                    dir.display()
-                ));
-            }
         }
         if self.context_tokens == 0 {
             return Err("context tokens must be positive".into());
@@ -97,6 +58,12 @@ impl ServerConfig {
         if init.fc_duplex == Some(false) {
             return Err("fc_duplex must be true; only FC duplex mode is supported".into());
         }
+        if init.generate_audio == Some(true) {
+            return Err(
+                "generate_audio is not supported: the engine TTS component is not yet integrated"
+                    .into(),
+            );
+        }
         let mut config = DuplexRuntimeConfig::new(&self.model)
             .with_device(self.device)
             .with_context_tokens(self.context_tokens);
@@ -106,10 +73,6 @@ impl ServerConfig {
         if let Some(cache) = &self.kernel_cache {
             config = config.with_kernel_cache(cache.clone());
         }
-        config.audio_encoder = self.audio_encoder.clone();
-        config.tts = self.tts.clone();
-        config.tts_projector = self.tts_projector.clone();
-        config.token2wav_dir = self.token2wav_dir.clone();
         config.system_prompt = Some(
             init.system
                 .clone()
@@ -117,13 +80,6 @@ impl ServerConfig {
                 .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_owned()),
         );
         config.tools = init.tools.clone().unwrap_or_else(|| self.tools.clone());
-        let generate_audio = init.generate_audio.unwrap_or(self.has_audio_out());
-        if generate_audio && !self.has_audio_out() {
-            return Err(
-                "generate_audio requested but the server has no TTS/token2wav configuration".into(),
-            );
-        }
-        config.audio_out = generate_audio;
         apply_budgets(&mut config, init);
         config.validate()?;
         Ok(config)
@@ -155,7 +111,6 @@ pub fn session_summary<'a>(
     SessionSummary {
         system_prompt: config.system_prompt.as_deref(),
         tools: &config.tools,
-        generate_audio: config.audio_out,
         max_spoken_tokens: config.max_spoken_tokens,
         non_spoken_budget_listen: config.non_spoken_budget_listen,
         non_spoken_budget_speak: config.non_spoken_budget_speak,

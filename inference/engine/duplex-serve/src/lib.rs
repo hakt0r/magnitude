@@ -1,5 +1,4 @@
 //! Realtime WebSocket transport for the MiniCPM-o duplex runtime.
-pub mod audio;
 pub mod config;
 pub mod events;
 pub mod protocol;

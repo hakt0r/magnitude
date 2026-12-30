@@ -6,19 +6,13 @@ use std::time::Instant;
 use magnitude_duplex_runtime::{DuplexRuntime, DuplexRuntimeConfig, InputEvent, UnitResult};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::audio::PcmFramer;
-
 const COMMAND_QUEUE: usize = 8;
 const REPORT_QUEUE: usize = 64;
 const WORKER_NAME: &str = "duplex-session";
 pub const MAX_PENDING_EVENTS: usize = 1024;
 
 pub trait SessionBackend {
-    fn process_unit(
-        &mut self,
-        pcm: Option<&[f32]>,
-        events: Vec<InputEvent>,
-    ) -> Result<UnitResult, String>;
+    fn process_unit(&mut self, events: Vec<InputEvent>) -> Result<UnitResult, String>;
 
     fn close(&mut self) -> Result<(), String>;
 }
@@ -31,13 +25,9 @@ struct NativeBackend {
 }
 
 impl SessionBackend for NativeBackend {
-    fn process_unit(
-        &mut self,
-        pcm: Option<&[f32]>,
-        events: Vec<InputEvent>,
-    ) -> Result<UnitResult, String> {
+    fn process_unit(&mut self, events: Vec<InputEvent>) -> Result<UnitResult, String> {
         self.runtime
-            .process_unit(pcm, events)
+            .process_unit(None, events)
             .map_err(|error| error.to_string())
     }
 
@@ -78,7 +68,6 @@ pub enum UnitReport {
 
 enum Command {
     Unit {
-        pcm: Option<Vec<f32>>,
         events: Vec<InputEvent>,
         reports: mpsc::Sender<Result<UnitReport, String>>,
     },
@@ -124,16 +113,11 @@ impl SessionHandle {
 
     pub async fn unit(
         &self,
-        pcm: Option<Vec<f32>>,
         events: Vec<InputEvent>,
     ) -> Result<mpsc::Receiver<Result<UnitReport, String>>, String> {
         let (reports, receiver) = mpsc::channel(REPORT_QUEUE);
         self.commands
-            .send(Command::Unit {
-                pcm,
-                events,
-                reports,
-            })
+            .send(Command::Unit { events, reports })
             .await
             .map_err(|_| "session worker is not accepting commands".to_owned())?;
         Ok(receiver)
@@ -180,7 +164,6 @@ fn worker_main(
         return;
     }
     let mut state = WorkerState {
-        framer: PcmFramer::new(),
         pending_events: Vec::new(),
         unit_counter: 0,
         opened: Instant::now(),
@@ -188,12 +171,8 @@ fn worker_main(
     };
     while let Some(command) = command_rx.blocking_recv() {
         match command {
-            Command::Unit {
-                pcm,
-                events,
-                reports,
-            } => {
-                let outcome = run_unit_command(&mut *backend, &mut state, pcm, events, &reports);
+            Command::Unit { events, reports } => {
+                let outcome = run_unit_command(&mut *backend, &mut state, events, &reports);
                 match outcome {
                     Ok(()) => {
                         if reports.blocking_send(Ok(UnitReport::Done)).is_err() {
@@ -217,7 +196,6 @@ fn worker_main(
 }
 
 struct WorkerState {
-    framer: PcmFramer,
     pending_events: Vec<InputEvent>,
     unit_counter: usize,
     opened: Instant,
@@ -227,7 +205,6 @@ struct WorkerState {
 fn run_unit_command(
     backend: &mut dyn SessionBackend,
     state: &mut WorkerState,
-    pcm: Option<Vec<f32>>,
     events: Vec<InputEvent>,
     reports: &mpsc::Sender<Result<UnitReport, String>>,
 ) -> Result<(), String> {
@@ -235,26 +212,13 @@ fn run_unit_command(
     if state.pending_events.len() > MAX_PENDING_EVENTS {
         return Err("too many pending input events".into());
     }
-    match pcm {
-        Some(samples) => {
-            let units = state.framer.push(&samples);
-            for unit in units {
-                let unit_events = std::mem::take(&mut state.pending_events);
-                run_single(backend, state, Some(&unit), unit_events, reports)?;
-            }
-            Ok(())
-        }
-        None => {
-            let unit_events = std::mem::take(&mut state.pending_events);
-            run_single(backend, state, None, unit_events, reports)
-        }
-    }
+    let unit_events = std::mem::take(&mut state.pending_events);
+    run_single(backend, state, unit_events, reports)
 }
 
 fn run_single(
     backend: &mut dyn SessionBackend,
     state: &mut WorkerState,
-    pcm: Option<&[f32]>,
     events: Vec<InputEvent>,
     reports: &mpsc::Sender<Result<UnitReport, String>>,
 ) -> Result<(), String> {
@@ -267,13 +231,13 @@ fn run_single(
     let unit = state.unit_counter;
     let started = UnitReport::Started {
         unit,
-        has_audio: pcm.is_some(),
+        has_audio: false,
         events: events.clone(),
     };
     reports
         .blocking_send(Ok(started))
         .map_err(|_| "client disconnected".to_owned())?;
-    let result = backend.process_unit(pcm, events)?;
+    let result = backend.process_unit(events)?;
     state.unit_counter += 1;
     reports
         .blocking_send(Ok(UnitReport::Finished(Box::new(result))))

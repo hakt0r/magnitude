@@ -10,10 +10,7 @@ use crate::session::DuplexRuntime;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnitTimings {
-    pub audio_encode_ms: f64,
     pub llm_ms: f64,
-    pub tts_ms: f64,
-    pub token2wav_ms: f64,
     pub total_ms: f64,
 }
 
@@ -31,38 +28,34 @@ pub struct UnitResult {
     pub think_text: String,
     pub tool_calls: Vec<magnitude_duplex::SafeToolCall>,
     pub spans: Vec<ClosedSpan>,
-    pub audio: Vec<f32>,
-    pub audio_tokens: usize,
+    pub spoken_entries: Vec<SpokenEntry>,
     pub position_after: usize,
     pub timings: UnitTimings,
 }
 
-pub(crate) struct SpokenEntry {
+pub struct SpokenEntry {
     pub token: u32,
     pub hidden: Option<Vec<f32>>,
 }
 
 impl DuplexRuntime {
-    /// Process one ~1 s unit. `pcm` is the new 16 kHz mono audio chunk when
-    /// audio input is enabled (first call 16 480 samples, later 16 000);
-    /// `None` runs a text-only/listen unit with no user audio slot.
+    /// Process one ~1 s unit. `pcm` will carry the new 16 kHz mono audio chunk
+    /// once the engine audio-encoder component is wired; `None` runs a
+    /// text-only/listen unit with no user audio slot.
     pub fn process_unit(
         &mut self,
         pcm: Option<&[f32]>,
         events: Vec<InputEvent>,
     ) -> Result<UnitResult> {
+        if pcm.is_some() {
+            return Err(Error::unsupported(
+                "audio input requires the engine audio-encoder component, which is not yet integrated",
+            ));
+        }
         let unit_started = Instant::now();
-        let audio_rows = self.audio_embeddings(pcm)?;
-        let audio_encode_ms = elapsed_ms(unit_started);
-        let has_audio = audio_rows.is_some();
         let llm_started = Instant::now();
-        let layout = self.protocol.begin_unit(&self.vocab, has_audio, &events)?;
-        let conditioning = match (&audio_rows, layout.audio_start) {
-            (Some(rows), Some(start)) => Some((rows.as_slice(), start)),
-            _ => None,
-        };
-        let prefill =
-            self.feed_prefill(&layout.tokens, conditioning, Demand::LOGITS, Vec::new())?;
+        let layout = self.protocol.begin_unit(&self.vocab, false, &events)?;
+        let prefill = self.feed_prefill(&layout.tokens, None, Demand::LOGITS, Vec::new())?;
         let logits = prefill
             .logits
             .as_deref()
@@ -283,17 +276,11 @@ impl DuplexRuntime {
             .collect();
         let spoken_text = self.vocab.decode(&text_ids).map_err(Error::tokenizer)?;
         let llm_ms = elapsed_ms(llm_started);
-        let synthesis = self.synthesize_audio(&mut entries, turn_eos)?;
         let non_spoken_terminator = ns_reason;
         let timings = UnitTimings {
-            audio_encode_ms,
             llm_ms,
-            tts_ms: synthesis.tts_ms,
-            token2wav_ms: synthesis.token2wav_ms,
             total_ms: elapsed_ms(unit_started),
         };
-        let audio = synthesis.pcm;
-        let audio_tokens = synthesis.audio_tokens;
         let unit_index = self.unit_index;
         self.unit_index += 1;
         Ok(UnitResult {
@@ -310,8 +297,7 @@ impl DuplexRuntime {
             think_text,
             tool_calls,
             spans,
-            audio,
-            audio_tokens,
+            spoken_entries: entries,
             position_after: self.domain.position(),
             timings,
         })

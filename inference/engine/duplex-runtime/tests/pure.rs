@@ -2,9 +2,7 @@ use std::collections::BTreeSet;
 
 use magnitude_chat::{Normalization, PieceEncoding, PieceKind, Split, SplitBehavior};
 use magnitude_duplex::{FsmConfig, InputEvent, SpecialTokenKey, ToolSerializer};
-use magnitude_duplex_runtime::{
-    decode_row, write_wav_pcm16, DuplexProtocol, DuplexRuntimeConfig, Vocab,
-};
+use magnitude_duplex_runtime::{decode_row, DuplexProtocol, DuplexRuntimeConfig, Vocab};
 use magnitude_engine::inputs::{BpeConfig, ByteBpeTokenizer};
 use magnitude_family_contracts::ActivationDType;
 
@@ -136,24 +134,15 @@ fn unit_layout_places_audio_rows_and_events() {
 }
 
 #[test]
-fn wav_writer_and_audio_out_config_validation() {
+fn runtime_config_rejects_invalid_budgets_and_thresholds() {
     let mut config = DuplexRuntimeConfig::new("unused.gguf");
-    config.audio_out = true;
+    assert!(config.validate().is_ok());
+    config.context_tokens = 0;
     assert!(config.validate().is_err());
-
-    let path = std::env::temp_dir().join(format!(
-        "magnitude-duplex-runtime-wav-{}.wav",
-        std::process::id()
-    ));
-    write_wav_pcm16(&path, &[0.0, 0.5, -0.5, 1.0], 24_000).unwrap();
-    let bytes = std::fs::read(&path).unwrap();
-    assert_eq!(&bytes[..4], b"RIFF");
-    assert_eq!(&bytes[8..12], b"WAVE");
-    assert_eq!(bytes.len(), 44 + 8);
-    assert_eq!(
-        u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
-        24_000
-    );
-    assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 8);
-    let _ = std::fs::remove_file(path);
+    config.context_tokens = 8192;
+    config.max_spoken_tokens = 0;
+    assert!(config.validate().is_err());
+    config.max_spoken_tokens = 24;
+    config.listen_speak.speak_threshold = 1.0;
+    assert!(config.validate().is_err());
 }

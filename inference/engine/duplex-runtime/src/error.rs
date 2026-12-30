@@ -24,12 +24,8 @@ pub enum Error {
     Tool(#[from] magnitude_duplex::ToolError),
     #[error("decision: {0}")]
     Decision(#[from] magnitude_duplex::DecisionError),
-    #[error("audio encoder: {0}")]
-    AudioEncoder(#[from] magnitude_audio_encoder::Error),
-    #[error("tts: {0}")]
-    Tts(#[from] magnitude_tts::Error),
-    #[error("token2wav: {0}")]
-    Token2Wav(#[from] magnitude_token2wav::Error),
+    #[error("unsupported: {0}")]
+    Unsupported(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -55,9 +51,7 @@ impl Error {
         Self::Tokenizer(message.into())
     }
 
-    pub fn audio_mismatch(tokens: usize, values: usize, hidden: usize) -> Self {
-        Self::Config(format!(
-            "audio encoder produced {tokens} tokens / {values} values, expected 10 tokens of width {hidden}"
-        ))
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self::Unsupported(message.into())
     }
 }

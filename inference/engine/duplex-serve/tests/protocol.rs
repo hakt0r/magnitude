@@ -1,8 +1,7 @@
 use magnitude_duplex::SafeToolCall;
 use magnitude_duplex_runtime::{InputEvent, UnitResult, UnitTimings};
 use magnitude_duplex_serve::events::{
-    audio_delta_events, session_closed, session_created, think_events, tool_call_events,
-    unit_committed, unit_started,
+    session_closed, session_created, think_events, tool_call_events, unit_committed, unit_started,
 };
 use magnitude_duplex_serve::protocol::{parse_client_message, ClientMessage, SessionSummary};
 use serde_json::{json, Map, Value};
@@ -179,7 +178,6 @@ fn serializes_lifecycle_and_unit_events() {
     let summary = SessionSummary {
         system_prompt: Some("prompt"),
         tools: &tools,
-        generate_audio: true,
         max_spoken_tokens: 24,
         non_spoken_budget_listen: 45,
         non_spoken_budget_speak: 25,
@@ -190,7 +188,6 @@ fn serializes_lifecycle_and_unit_events() {
     let created = session_created("sess-1", "minicpm-o5-5-realtime", &summary);
     assert_eq!(created["type"], "session.created");
     assert_eq!(created["session_id"], "sess-1");
-    assert_eq!(created["config"]["generate_audio"], true);
     assert_eq!(
         created["config"]["tools"][0]["function"]["name"],
         "get_weather"
@@ -224,13 +221,6 @@ fn serializes_lifecycle_and_unit_events() {
     assert_eq!(calls[2]["type"], "response.tool_call.done");
     assert_eq!(calls[2]["tool_call_id"], "call_0_0");
     assert_eq!(calls[2]["arguments"]["city"], "Berlin");
-
-    let audio = audio_delta_events(0, &vec![0.25f32; 10_000]);
-    assert_eq!(audio.len(), 2);
-    assert_eq!(audio[0]["kind"], "audio");
-    assert_eq!(audio[0]["sample_rate"], 24_000);
-    assert_eq!(audio[0]["samples"], 8_192);
-    assert_eq!(audio[1]["samples"], 1_808);
 }
 
 fn sample_result() -> UnitResult {
@@ -248,14 +238,10 @@ fn sample_result() -> UnitResult {
         think_text: "plan".into(),
         tool_calls: Vec::new(),
         spans: Vec::new(),
-        audio: vec![0.5, -0.5],
-        audio_tokens: 2,
+        spoken_entries: Vec::new(),
         position_after: 123,
         timings: UnitTimings {
-            audio_encode_ms: 1.0,
             llm_ms: 2.0,
-            tts_ms: 3.0,
-            token2wav_ms: 4.0,
             total_ms: 10.0,
         },
     }
@@ -269,6 +255,6 @@ fn serializes_unit_committed_with_timings() {
     assert_eq!(committed["decision"], "binary_speak");
     assert_eq!(committed["text"], "hello");
     assert_eq!(committed["spoken_terminator"], "spoken_turn_eos");
-    assert_eq!(committed["timings"]["token2wav_ms"], 4.0);
+    assert_eq!(committed["timings"]["llm_ms"], 2.0);
     assert_eq!(committed["position_after"], 123);
 }

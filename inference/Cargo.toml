@@ -6,7 +6,6 @@ members = [
   "ggml",
   "engine",
   "engine/artifacts",
-  "engine/audio-encoder",
   "engine/chat",
   "engine/duplex",
   "engine/duplex-runtime",
@@ -26,8 +25,6 @@ members = [
   "engine/kernels",
   "engine/line-kernels",
   "engine/state",
-  "engine/token2wav",
-  "engine/tts",
   "engine/families/qwen",
   "engine/families/qwen35",
   "engine/families/qwen4exp",
@@ -224,11 +221,6 @@ opt-level = 3
 [profile.dev.package.magnitude-line-kernels]
 opt-level = 3
 
-[profile.dev.package.magnitude-audio-encoder]
-opt-level = 3
-
-[profile.test.package.magnitude-audio-encoder]
-opt-level = 3
 
 [profile.dev.package.seismic-lang]
 opt-level = 3
@@ -244,14 +236,6 @@ opt-level = 3
 [profile.dev.package.seismic-native-tests]
 opt-level = 3
 
-# The pure-Rust CPU speech decoder is scalar/short-vector math; unoptimized it
-# takes minutes for one golden utterance.
-[profile.dev.package.magnitude-token2wav]
-opt-level = 3
-
-# Same scalar CPU math; unoptimized the TTS golden test is impractically slow.
-[profile.dev.package.magnitude-tts]
-opt-level = 3
 
 # Model headers are hashed and parsed on every Hugging Face and local-model path; unoptimized
 # hashing and gzip compression make development builds and catalog bundle encoding several times

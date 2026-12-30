@@ -3,8 +3,6 @@ use magnitude_duplex::{
     NON_SPOKEN_BUDGET_SPEAK, SPOKEN_BUDGET_FC,
 };
 use magnitude_executor::{platform::DeviceRequest, WeightBound};
-use magnitude_token2wav::T2WPolicy;
-use magnitude_tts::SamplingParams;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
@@ -17,18 +15,11 @@ pub struct DuplexRuntimeConfig {
     pub system_prompt: Option<String>,
     pub tools: Vec<OpenAIToolDefinition>,
     pub tool_serializer: ToolSerializer,
-    pub audio_encoder: Option<PathBuf>,
-    pub tts: Option<PathBuf>,
-    pub tts_projector: Option<PathBuf>,
-    pub token2wav_dir: Option<PathBuf>,
     pub listen_speak: ListenSpeakConfig,
     pub fsm_config: FsmConfig,
     pub max_spoken_tokens: usize,
     pub non_spoken_budget_listen: usize,
     pub non_spoken_budget_speak: usize,
-    pub audio_out: bool,
-    pub tts_sampling: SamplingParams,
-    pub token2wav_policy: T2WPolicy,
 }
 
 impl DuplexRuntimeConfig {
@@ -42,18 +33,11 @@ impl DuplexRuntimeConfig {
             system_prompt: None,
             tools: Vec::new(),
             tool_serializer: ToolSerializer::MiniCpm4Xml,
-            audio_encoder: None,
-            tts: None,
-            tts_projector: None,
-            token2wav_dir: None,
             listen_speak: ListenSpeakConfig::default(),
             fsm_config: FsmConfig::default(),
             max_spoken_tokens: SPOKEN_BUDGET_FC,
             non_spoken_budget_listen: NON_SPOKEN_BUDGET_LISTEN,
             non_spoken_budget_speak: NON_SPOKEN_BUDGET_SPEAK,
-            audio_out: false,
-            tts_sampling: SamplingParams::duplex(),
-            token2wav_policy: T2WPolicy::default(),
         }
     }
 
@@ -87,27 +71,6 @@ impl DuplexRuntimeConfig {
         self
     }
 
-    pub fn with_audio_encoder(mut self, path: impl Into<PathBuf>) -> Self {
-        self.audio_encoder = Some(path.into());
-        self
-    }
-
-    pub fn with_tts(mut self, path: impl Into<PathBuf>, projector: Option<PathBuf>) -> Self {
-        self.tts = Some(path.into());
-        self.tts_projector = projector;
-        self
-    }
-
-    pub fn with_token2wav_dir(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.token2wav_dir = Some(dir.into());
-        self
-    }
-
-    pub fn with_audio_out(mut self, enabled: bool) -> Self {
-        self.audio_out = enabled;
-        self
-    }
-
     pub fn with_listen_speak(mut self, config: ListenSpeakConfig) -> Self {
         self.listen_speak = config;
         self
@@ -138,9 +101,6 @@ impl DuplexRuntimeConfig {
         }
         if self.listen_speak.listen_top_k == Some(0) {
             return Err("listen_top_k must be at least 1".into());
-        }
-        if self.audio_out && (self.tts.is_none() || self.token2wav_dir.is_none()) {
-            return Err("audio output requires both a TTS GGUF and a token2wav directory".into());
         }
         Ok(())
     }

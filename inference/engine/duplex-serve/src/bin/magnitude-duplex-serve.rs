@@ -30,14 +30,6 @@ struct Cli {
     context_tokens: usize,
     #[arg(long, env = "MINICPM_O_KERNEL_CACHE")]
     kernel_cache: Option<PathBuf>,
-    #[arg(long, env = "MINICPM_O_AUDIO_GGUF")]
-    audio_encoder: Option<PathBuf>,
-    #[arg(long, env = "MINICPM_O_TTS_GGUF")]
-    tts: Option<PathBuf>,
-    #[arg(long, env = "MINICPM_O_TTS_PROJECTOR")]
-    tts_projector: Option<PathBuf>,
-    #[arg(long, env = "MINICPM_O_TOKEN2WAV_DIR")]
-    token2wav_dir: Option<PathBuf>,
     #[arg(long, help = "Weight cap in bytes")]
     weight_cap: Option<u64>,
     #[arg(long, help = "Device weight room in bytes")]
@@ -66,10 +58,6 @@ fn build_config(cli: Cli) -> Result<ServerConfig, String> {
     };
     let mut config = ServerConfig::new(cli.model);
     config.served_model = cli.served_model;
-    config.audio_encoder = cli.audio_encoder;
-    config.tts = cli.tts;
-    config.tts_projector = cli.tts_projector;
-    config.token2wav_dir = cli.token2wav_dir;
     config.device = device;
     config.context_tokens = cli.context_tokens;
     config.weight_bound = weight_bound;

@@ -2217,13 +2217,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "magnitude-audio-encoder"
-version = "0.1.0"
-dependencies = [
- "magnitude-artifacts",
-]
-
-[[package]]
 name = "magnitude-batching"
 version = "0.1.0"
 dependencies = [
@@ -2272,7 +2265,6 @@ name = "magnitude-duplex-runtime"
 version = "0.1.0"
 dependencies = [
  "magnitude-artifacts",
- "magnitude-audio-encoder",
  "magnitude-chat",
  "magnitude-duplex",
  "magnitude-engine",
@@ -2280,8 +2272,6 @@ dependencies = [
  "magnitude-family-contracts",
  "magnitude-scheduler",
  "magnitude-state",
- "magnitude-token2wav",
- "magnitude-tts",
  "seismic",
  "thiserror",
 ]
@@ -2291,7 +2281,6 @@ name = "magnitude-duplex-serve"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
  "clap",
  "futures-util",
  "http-body-util",
@@ -2940,23 +2929,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
-]
-
-[[package]]
-name = "magnitude-token2wav"
-version = "0.1.0"
-dependencies = [
- "magnitude-artifacts",
- "serde_json",
-]
-
-[[package]]
-name = "magnitude-tts"
-version = "0.1.0"
-dependencies = [
- "magnitude-artifacts",
- "magnitude-token2wav",
- "serde_json",
 ]
 
 [[package]]
