@@ -2,7 +2,7 @@
 
 Copied verbatim from `/home/anx/Code/jsrex/minicpm-ref/oracle/golden_audio.npz`
 (float32 arrays, little-endian row-major) and the `filters` GGUF metadata key of
-`/games/hf-cache/hub/models--openbmb--MiniCPM-o-5_5-gguf/snapshots/409762fc4236f3ed9b1e32bbcd68522a6ca4817f/audio/MiniCPM-o-5_5-audio-F16.gguf`
+`/run/media/anx/a5dbde64-96a7-438a-bc5f-276e1e6741ee/ai/huggingface/hub/models--openbmb--MiniCPM-o-5_5-gguf/snapshots/409762fc4236f3ed9b1e32bbcd68522a6ca4817f/audio/MiniCPM-o-5_5-audio-F16.gguf`
 (`filters.f32`, shaped `[80, 201]`, identical to the sibling artifacts fixture).
 
 Each `.f32` file is little-endian float32 row-major:

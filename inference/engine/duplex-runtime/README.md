@@ -62,7 +62,7 @@ trip) and combines the `magnitude-duplex` protocol FSM with
 ```
 MINICPM_O_MODEL=/path/MiniCPM-o-5_5-Q4_K_M.gguf \
 MINICPM_O_DEVICE=vulkan:<uuid> \
-MINICPM_O_KERNEL_CACHE=/games/magnitude-kcache \
+MINICPM_O_KERNEL_CACHE=/run/media/anx/a5dbde64-96a7-438a-bc5f-276e1e6741ee/ai/magnitude/kcache \
 MINICPM_O_AUDIO_GGUF=/path/audio/MiniCPM-o-5_5-audio-F16.gguf \
 MINICPM_O_UNITS=1 \
 cargo run -p magnitude-duplex-runtime --bin duplex-demo

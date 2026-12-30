@@ -2,7 +2,7 @@
 
 Authoritative implementation spec for MiniCPM-o 5.5 full-duplex (FC) audio in Magnitude.
 Everything below is derived from the reference Python in `jsrex/minicpm-ref/` and the
-GGUF snapshot `/games/hf-cache/hub/models--openbmb--MiniCPM-o-5_5-gguf/snapshots/409762fc4236f3ed9b1e32bbcd68522a6ca4817f/`.
+GGUF snapshot `/run/media/anx/a5dbde64-96a7-438a-bc5f-276e1e6741ee/ai/huggingface/hub/models--openbmb--MiniCPM-o-5_5-gguf/snapshots/409762fc4236f3ed9b1e32bbcd68522a6ca4817f/`.
 Citations use `file:Lstart-Lend`; anything not provable from those files is marked
 **[unverified]**.
 

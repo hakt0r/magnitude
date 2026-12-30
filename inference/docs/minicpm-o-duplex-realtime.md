@@ -202,7 +202,7 @@ audio output.
 Environment: MiniCPM-o 5.5 Q4_K_M, audio F16 encoder, TTS F16 + projector,
 token2wav GGUF directory, Vulkan selector
 `vulkan:00000000-0300-0000-0000-000000000000`, kernel cache
-`/games/magnitude-kcache`, `--context-tokens 4096`, debug build on 2026-12-30.
+`/run/media/anx/a5dbde64-96a7-438a-bc5f-276e1e6741ee/ai/magnitude/kcache`, `--context-tokens 4096`, debug build on 2026-12-30.
 
 * Server started in <1 s; `/health` and `/v1/models` returned 200. First
   `session.init` loaded the model (same ~160 s class as the existing engine
