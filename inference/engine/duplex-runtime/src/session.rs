@@ -11,7 +11,7 @@ use magnitude_executor::{Demand, ExecutionPath, Sampling, SelectSpec, Shaping, W
 use magnitude_scheduler::{PrefillAllowance, ServiceLimits};
 use magnitude_state::KvCodec;
 
-use crate::audio_out::{validate_paths, AudioOutput};
+use crate::audio_out::{validate_paths, AudioOutput, Synthesized};
 use crate::config::DuplexRuntimeConfig;
 use crate::direct::{DirectDomain, StepOutcome};
 use crate::error::{Error, Result};
@@ -193,12 +193,12 @@ impl DuplexRuntime {
         &mut self,
         entries: &mut [SpokenEntry],
         turn_eos: bool,
-    ) -> Result<(Vec<f32>, usize)> {
+    ) -> Result<Synthesized> {
         let Some(output) = self.audio_out.as_mut() else {
-            return Ok((Vec::new(), 0));
+            return Ok(Synthesized::silent());
         };
         if entries.is_empty() && !turn_eos {
-            return Ok((Vec::new(), 0));
+            return Ok(Synthesized::silent());
         }
         let mut prepared = Vec::with_capacity(entries.len());
         for entry in entries.iter() {

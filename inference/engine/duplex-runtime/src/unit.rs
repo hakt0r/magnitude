@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use magnitude_duplex::{
     decide_first_step, ClosedSpan, InputEvent, SpecialTokenKey, TtsPadProtocol,
 };
@@ -6,6 +8,15 @@ use magnitude_executor::Demand;
 use crate::error::{Error, Result};
 use crate::session::DuplexRuntime;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnitTimings {
+    pub audio_encode_ms: f64,
+    pub llm_ms: f64,
+    pub tts_ms: f64,
+    pub token2wav_ms: f64,
+    pub total_ms: f64,
+}
+
 pub struct UnitResult {
     pub unit_index: usize,
     pub is_listen: bool,
@@ -13,6 +24,7 @@ pub struct UnitResult {
     pub p_speak: Option<f32>,
     pub ls_decision: Option<String>,
     pub spoken_text: String,
+    pub spoken_terminator: Option<String>,
     pub spoken_token_ids: Vec<u32>,
     pub non_spoken_token_ids: Vec<u32>,
     pub non_spoken_terminator: Option<String>,
@@ -22,6 +34,7 @@ pub struct UnitResult {
     pub audio: Vec<f32>,
     pub audio_tokens: usize,
     pub position_after: usize,
+    pub timings: UnitTimings,
 }
 
 pub(crate) struct SpokenEntry {
@@ -38,8 +51,11 @@ impl DuplexRuntime {
         pcm: Option<&[f32]>,
         events: Vec<InputEvent>,
     ) -> Result<UnitResult> {
+        let unit_started = Instant::now();
         let audio_rows = self.audio_embeddings(pcm)?;
+        let audio_encode_ms = elapsed_ms(unit_started);
         let has_audio = audio_rows.is_some();
+        let llm_started = Instant::now();
         let layout = self.protocol.begin_unit(&self.vocab, has_audio, &events)?;
         let conditioning = match (&audio_rows, layout.audio_start) {
             (Some(rows), Some(start)) => Some((rows.as_slice(), start)),
@@ -116,7 +132,7 @@ impl DuplexRuntime {
         let mut turn_eos = false;
         let mut generated = 0usize;
         let mut reached_max = false;
-        loop {
+        let spoken_reason: Option<String> = loop {
             generated += 1;
             spoken_ids.push(tid);
             is_listen |= tid == listen_id;
@@ -140,8 +156,8 @@ impl DuplexRuntime {
                 reached_max = true;
                 terminator = Some("reached_max");
             }
-            if terminator.is_some() {
-                break;
+            if let Some(reason) = terminator {
+                break Some(reason.to_owned());
             }
             let mask = self.protocol.allowed_mask()?;
             let step = self.select_step(&[tid], mask, true, false)?;
@@ -150,7 +166,7 @@ impl DuplexRuntime {
             tid = step
                 .selected
                 .ok_or_else(|| Error::protocol("the spoken step selected no token"))?;
-        }
+        };
 
         let mut close_feed = vec![tid];
         if turn_eos || reached_max {
@@ -266,8 +282,18 @@ impl DuplexRuntime {
             .filter(|id| self.vocab.protocol().is_ordinary(*id))
             .collect();
         let spoken_text = self.vocab.decode(&text_ids).map_err(Error::tokenizer)?;
-        let (audio, audio_tokens) = self.synthesize_audio(&mut entries, turn_eos)?;
+        let llm_ms = elapsed_ms(llm_started);
+        let synthesis = self.synthesize_audio(&mut entries, turn_eos)?;
         let non_spoken_terminator = ns_reason;
+        let timings = UnitTimings {
+            audio_encode_ms,
+            llm_ms,
+            tts_ms: synthesis.tts_ms,
+            token2wav_ms: synthesis.token2wav_ms,
+            total_ms: elapsed_ms(unit_started),
+        };
+        let audio = synthesis.pcm;
+        let audio_tokens = synthesis.audio_tokens;
         let unit_index = self.unit_index;
         self.unit_index += 1;
         Ok(UnitResult {
@@ -277,6 +303,7 @@ impl DuplexRuntime {
             p_speak,
             ls_decision,
             spoken_text,
+            spoken_terminator: spoken_reason,
             spoken_token_ids: spoken_ids,
             non_spoken_token_ids: ns_tokens,
             non_spoken_terminator,
@@ -286,8 +313,13 @@ impl DuplexRuntime {
             audio,
             audio_tokens,
             position_after: self.domain.position(),
+            timings,
         })
     }
+}
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
 }
 
 fn assign_hidden(

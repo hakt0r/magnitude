@@ -10,6 +10,7 @@ members = [
   "engine/chat",
   "engine/duplex",
   "engine/duplex-runtime",
+  "engine/duplex-serve",
   "engine/generation",
   "engine/grammar",
   "engine/scheduler",

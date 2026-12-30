@@ -86,14 +86,22 @@ Optional: `MINICPM_O_CONTEXT`, `MINICPM_O_TTS_GGUF`, `MINICPM_O_TTS_PROJECTOR`,
   used here; `tests/streaming.rs` (token2wav) and `tests/golden.rs`
   (audio-encoder) are the heavier fixture-backed checks.
 
+## Realtime transport
+
+`magnitude-duplex-serve` (`../duplex-serve`) exposes this runtime over
+`/v1/realtime` WebSocket plus `/health` and `/v1/models`. Protocol, flags,
+threading and measured results are in
+[`docs/minicpm-o-duplex-realtime.md`](../../docs/minicpm-o-duplex-realtime.md).
+`UnitResult` carries `spoken_terminator` and per-unit `timings` for the server.
+
 ## Known gaps / risks
 
-- No realtime WebSocket/stream transport: the runtime is an in-process API
-  driven caller-unit-at-a-time (`process_unit`); request framing, streaming
-  events, barge-in cancellation and incremental audio-out delivery are the
-  next integration step.
+- The realtime server is a synchronous per-unit subset: no token-level event
+  streaming, barge-in cancellation, or incremental audio-out while a unit is
+  generating; each session reloads the model (~160 s).
 - The persistent sequence grows until the executor's memory capacity refuses
-  it; there is no context sliding window or truncation policy yet.
+  it; there is no context sliding window or truncation policy yet (session-fatal
+  in the realtime server).
 - System audio segments are rejected; tool result streaming tokens
   (`tool_response_streaming` / `event_budget_reached`) are not wired beyond
   the standard event slot.

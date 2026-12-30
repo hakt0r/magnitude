@@ -1,9 +1,28 @@
 use std::path::Path;
+use std::time::Instant;
 
 use magnitude_token2wav::{SessionState, T2WPolicy, Token2Wav};
 use magnitude_tts::{SamplingParams, TtsModel};
 
 use crate::error::{Error, Result};
+
+pub struct Synthesized {
+    pub pcm: Vec<f32>,
+    pub audio_tokens: usize,
+    pub tts_ms: f64,
+    pub token2wav_ms: f64,
+}
+
+impl Synthesized {
+    pub fn silent() -> Self {
+        Self {
+            pcm: Vec::new(),
+            audio_tokens: 0,
+            tts_ms: 0.0,
+            token2wav_ms: 0.0,
+        }
+    }
+}
 
 /// The audio-out pipeline: MiniCPM-o TTS token generation plus token2wav
 /// streaming synthesis. Both components load lazily relative to text-only use.
@@ -43,12 +62,13 @@ impl AudioOutput {
         &mut self,
         entries: &[(u32, Vec<f32>)],
         end_of_turn: bool,
-    ) -> Result<(Vec<f32>, usize)> {
+    ) -> Result<Synthesized> {
         let text_ids: Vec<u32> = entries.iter().map(|(id, _)| *id).collect();
         let hidden: Vec<f32> = entries
             .iter()
             .flat_map(|(_, row)| row.iter().copied())
             .collect();
+        let tts_started = Instant::now();
         let tokens = self.tts.generate_chunk_with_inputs(
             &text_ids,
             &hidden,
@@ -56,8 +76,10 @@ impl AudioOutput {
             self.append_text_eos,
             &self.sampling,
         )?;
+        let tts_ms = tts_started.elapsed().as_secs_f64() * 1000.0;
         let count = tokens.len();
         let audio_tokens: Vec<u32> = tokens.into_iter().map(u32::from).collect();
+        let t2w_started = Instant::now();
         let pcm = self.session.push_tokens_with(
             &self.token2wav,
             &audio_tokens,
@@ -65,10 +87,16 @@ impl AudioOutput {
             !end_of_turn,
             &[],
         )?;
+        let token2wav_ms = t2w_started.elapsed().as_secs_f64() * 1000.0;
         if end_of_turn {
             self.session.reset_turn(&self.token2wav);
         }
-        Ok((pcm, count))
+        Ok(Synthesized {
+            pcm,
+            audio_tokens: count,
+            tts_ms,
+            token2wav_ms,
+        })
     }
 }
 

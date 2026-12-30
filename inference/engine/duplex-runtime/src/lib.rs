@@ -24,7 +24,7 @@ pub use error::{Error, Result};
 pub use features::decode_row;
 pub use protocol::{DuplexProtocol, SpanTracker, UnitLayout};
 pub use session::DuplexRuntime;
-pub use unit::UnitResult;
+pub use unit::{UnitResult, UnitTimings};
 pub use vocab::Vocab;
 pub use wav::write_wav_pcm16;
 
