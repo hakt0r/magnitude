@@ -83,6 +83,21 @@ const ENTRY_EXCEPTIONS: &[(&str, &[BackendName], &str)] = &[
         &[BackendName::Cuda],
         "single-launch fused decode unit top-k, tail append, and visible-span segment emission for pooled-key attention",
     ),
+    (
+        "audio_conv1d",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the Whisper audio encoder's convolution stem: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "audio_position",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the Whisper audio encoder's absolute position addition: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "audio_linear",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the Whisper audio encoder's dense projection: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
 ];
 
 /// Expert streaming's entries (routed.seismic's streaming section), on the
@@ -367,8 +382,7 @@ const STREAMING_LIBRARIES: &[(&str, &str)] = &[
 ];
 
 /// Every tree exception: `TREE_EXCEPTIONS`, then `STREAMING_LIBRARIES`.
-fn tree_exceptions() -> impl Iterator<Item = (&'static str, &'static [BackendName], &'static str)>
-{
+fn tree_exceptions() -> impl Iterator<Item = (&'static str, &'static [BackendName], &'static str)> {
     TREE_EXCEPTIONS.iter().copied().chain(
         STREAMING_LIBRARIES
             .iter()
@@ -454,7 +468,10 @@ fn entry_parity(kernels: &Path, natives: &[NativeCoverage]) -> Vec<String> {
             let path = asset.expect("a kernel directory entry").path();
             let entry = path.file_stem().and_then(|stem| stem.to_str());
             if path.is_file() && !entry.is_some_and(|entry| by_entry.contains_key(entry)) {
-                violations.push(format!("`{}` is no entry's asset", relative(kernels, &path).display()));
+                violations.push(format!(
+                    "`{}` is no entry's asset",
+                    relative(kernels, &path).display()
+                ));
             }
         }
     }

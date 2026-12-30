@@ -5,12 +5,12 @@
 //! (`flight`) must size for `flights.steps(places.max(head_steps))`.
 
 use magnitude_artifacts::{
-    gguf::{Encoding, TensorDescriptor},
     ArtifactIdentity, ComponentFile, ComponentManifest, PackageIdentity, PackageManifest,
+    gguf::{Encoding, TensorDescriptor},
 };
 use magnitude_executor::{
-    resident_layout, BankAllocation, BankSubstrate, ComponentSelection, DraftWidths, ExecutionPath,
-    HostTier, ModelLoadPlan, PlannedMethod, ResourceLimits,
+    BankAllocation, BankSubstrate, ComponentSelection, DraftWidths, ExecutionPath, HostTier,
+    ModelLoadPlan, PlannedMethod, ResourceLimits, resident_layout,
 };
 use magnitude_family_contracts::{
     ActivationDType, ActivationFunction, Attention, AttentionGate, Block, Decoder, EmbeddingScale,
@@ -43,11 +43,7 @@ fn limits() -> ResourceLimits {
     }
 }
 
-fn desc(
-    unique: &mut BTreeMap<String, Vec<u64>>,
-    name: &str,
-    shape: &[u64],
-) -> WeightDescriptor {
+fn desc(unique: &mut BTreeMap<String, Vec<u64>>, name: &str, shape: &[u64]) -> WeightDescriptor {
     unique
         .entry(name.to_owned())
         .or_insert_with(|| shape.to_vec());
@@ -217,8 +213,9 @@ fn routed_mtp_fixture() -> (ModelDefinition, PackageManifest) {
     let mut offset = 0u64;
     let mut tensors = Vec::with_capacity(unique.len());
     for (name, shape) in unique {
-        let is_expert_stack =
-            name.ends_with(".gate_exps") || name.ends_with(".up_exps") || name.ends_with(".down_exps");
+        let is_expert_stack = name.ends_with(".gate_exps")
+            || name.ends_with(".up_exps")
+            || name.ends_with(".down_exps");
         let elements: u64 = shape.iter().product();
         let (encoding, nbytes) = if is_expert_stack {
             (Encoding::Q4_0, elements / 32 * 18)
@@ -246,6 +243,7 @@ fn routed_mtp_fixture() -> (ModelDefinition, PackageManifest) {
         },
         projector: None,
         draft: None,
+        audio: None,
     };
     (definition, manifest)
 }

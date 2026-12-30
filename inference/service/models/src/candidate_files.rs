@@ -124,6 +124,7 @@ pub enum CandidateFileRole {
         architecture: Option<String>,
     },
     Projector,
+    Audio,
     Drafter {
         architecture: String,
     },
@@ -200,6 +201,7 @@ impl CandidateFileRole {
         let tensors = crate::gguf::GgufTensors::of(directory, architecture.as_deref());
         match crate::gguf::role(architecture.as_deref(), tags, tensors, architectures) {
             crate::gguf::GgufRole::Projector => Self::Projector,
+            crate::gguf::GgufRole::Audio => Self::Audio,
             crate::gguf::GgufRole::Drafter => match architecture {
                 Some(architecture) => Self::Drafter { architecture },
                 None => Self::Target { architecture: None },

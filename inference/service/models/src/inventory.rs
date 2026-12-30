@@ -2260,6 +2260,7 @@ pub(crate) fn components_for_catalog_package(
                     ModelFileRole::Weights if shard_index.is_some() => ComponentRole::Shard,
                     ModelFileRole::Weights => ComponentRole::Weights,
                     ModelFileRole::Projector => ComponentRole::Projector,
+                    ModelFileRole::Audio => ComponentRole::Audio,
                     ModelFileRole::Draft => ComponentRole::Draft,
                     ModelFileRole::Mtp => ComponentRole::Mtp,
                     ModelFileRole::Auxiliary => ComponentRole::Auxiliary,

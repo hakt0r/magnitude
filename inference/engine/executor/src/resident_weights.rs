@@ -9,8 +9,8 @@ use crate::operators;
 use crate::{ResidencyStore, ResidentWeight, WeightImportError};
 use magnitude_artifacts::{Package, gguf::GgufArtifact};
 use magnitude_family_contracts::{
-    ActivationDType, ExitNorm, HeadComponent, LayerNorm, RmsNorm, ModelDefinition, ProgressivePlane, VisionDescription,
-    WeightKind, WeightRole, WeightScope,
+    ActivationDType, ExitNorm, HeadComponent, LayerNorm, ModelDefinition, ProgressivePlane,
+    RmsNorm, VisionDescription, WeightKind, WeightRole, WeightScope,
 };
 use seismic::DType;
 use std::collections::HashMap;
@@ -74,7 +74,12 @@ impl ResidentRoles {
     /// roles.
     pub(crate) fn stored_tables(
         &self,
-    ) -> impl Iterator<Item = (WeightRole, &std::sync::Arc<crate::stored_table::StoredTable>)> {
+    ) -> impl Iterator<
+        Item = (
+            WeightRole,
+            &std::sync::Arc<crate::stored_table::StoredTable>,
+        ),
+    > {
         self.0
             .iter()
             .filter_map(|(role, weight)| weight.table().stored().map(|table| (*role, table)))
@@ -83,7 +88,10 @@ impl ResidentRoles {
     /// The stored tables by the target block whose n-gram input reads each.
     pub(crate) fn stored_blocks(
         &self,
-    ) -> Result<std::collections::BTreeMap<usize, std::sync::Arc<crate::stored_table::StoredTable>>, String> {
+    ) -> Result<
+        std::collections::BTreeMap<usize, std::sync::Arc<crate::stored_table::StoredTable>>,
+        String,
+    > {
         self.stored_tables()
             .map(|(role, table)| match role.scope {
                 WeightScope::TargetSublayer(index) => Ok((index.block as usize, table.clone())),
@@ -137,7 +145,8 @@ impl ResidentRoles {
                     .collect::<Option<Vec<_>>>();
                 if let Some(planes) = planes {
                     for (role, descriptor) in planes {
-                        let weight = residency.import_progressive(charges, artifact, &descriptor)?;
+                        let weight =
+                            residency.import_progressive(charges, artifact, &descriptor)?;
                         if roles.insert(role, weight).is_some() {
                             return Err(invalid(format!("weight role {role:?} is bound twice")));
                         }
@@ -163,6 +172,12 @@ pub struct ResidentHead {
 /// Every projector weight, keyed by its vision role.
 #[derive(Clone)]
 pub struct ResidentVision {
+    pub weights: ResidentRoles,
+}
+
+/// Every audio encoder weight, keyed by its audio role.
+#[derive(Clone)]
+pub struct ResidentAudio {
     pub weights: ResidentRoles,
 }
 
@@ -293,9 +308,13 @@ impl ResidentTarget {
     /// Every allocation the target holds: its expert bank's and its
     /// resident imports' ([`Self::imports`]).
     pub(crate) fn storage_bytes(&self) -> Result<u64, &'static str> {
-        let bank = self.bank.as_ref().map_or(Ok(0), |bank| bank.storage_bytes())?;
+        let bank = self
+            .bank
+            .as_ref()
+            .map_or(Ok(0), |bank| bank.storage_bytes())?;
         let imported = self.imports.bytes(crate::residency::Importer::Target)?;
-        bank.checked_add(imported).ok_or("resident target charge overflows")
+        bank.checked_add(imported)
+            .ok_or("resident target charge overflows")
     }
 
     /// The tensor a graph's bank port binds (`BankPort`): the bank's.
@@ -351,7 +370,10 @@ pub(crate) fn import_target(
                 .into_iter()
                 .filter(|(role, _)| role.kind != magnitude_family_contracts::WeightKind::OutputNorm)
                 .collect(),
-            exit.norm.as_ref().map(|norm| residency.import_gguf(charges, target, &norm.weight, activation)).transpose()?,
+            exit.norm
+                .as_ref()
+                .map(|norm| residency.import_gguf(charges, target, &norm.weight, activation))
+                .transpose()?,
         ),
         ExitNorm::BlockAttention { norm, .. } => (
             operators::exit_weights(decoder)
@@ -386,8 +408,8 @@ pub(crate) fn import_target(
         target,
         activation,
     )?;
-    let exit_output = operators::exit_output_descriptor(decoder)
-        .map_err(|error| invalid(error.to_string()))?;
+    let exit_output =
+        operators::exit_output_descriptor(decoder).map_err(|error| invalid(error.to_string()))?;
     let output = import_output(
         exit_output.as_ref(),
         WeightScope::Target,
@@ -447,14 +469,23 @@ pub(crate) fn import_target(
             let stored = crate::residency::Stored::from_gguf(target, &entry.table)
                 .map_err(|error| invalid(error.to_string()))?;
             Ok::<_, ResidencyError>(ResidentPerLayer {
-                projection: residency.import_gguf(charges, target, &entry.projection, activation)?,
+                projection: residency.import_gguf(
+                    charges,
+                    target,
+                    &entry.projection,
+                    activation,
+                )?,
                 norm: residency.import_gguf(
                     charges,
                     target,
                     &entry.projection_norm.weight,
                     operators::resident_dtype(WeightKind::PerLayerProjectionNorm, activation),
                 )?,
-                table: std::rc::Rc::new(row_cached(&stored, residency.host_table(&entry.table), host_tables)?),
+                table: std::rc::Rc::new(row_cached(
+                    &stored,
+                    residency.host_table(&entry.table),
+                    host_tables,
+                )?),
             })
         })
         .transpose()?;
@@ -467,7 +498,12 @@ pub(crate) fn import_target(
         fusion,
         per_layer,
         bank: if open_bank {
-            residency.open_expert_bank_with_placement(charges, target, package.draft(), place_process)?
+            residency.open_expert_bank_with_placement(
+                charges,
+                target,
+                package.draft(),
+                place_process,
+            )?
         } else {
             None
         },
@@ -489,7 +525,8 @@ fn row_cached(
     plan: &crate::HostTablePlan,
     host_tables: &crate::memory::ledger::Held,
 ) -> Result<crate::streamed_table::StreamedTable, ResidencyError> {
-    let step_rows = usize::try_from(plan.step_rows).map_err(|_| invalid("a step's host table rows exceed the host range"))?;
+    let step_rows = usize::try_from(plan.step_rows)
+        .map_err(|_| invalid("a step's host table rows exceed the host range"))?;
     let [claim] = host_tables.claims() else {
         panic!(
             "invariant violated: a host table's row cache is claimed in {} stores, not one",
@@ -498,19 +535,24 @@ fn row_cached(
     };
     use crate::host_tables::{HostTable, HostTableError};
     HostTable::open(stored)
-        .and_then(|table| crate::streamed_table::StreamedTable::new(table, step_rows, &claim.entry()))
+        .and_then(|table| {
+            crate::streamed_table::StreamedTable::new(table, step_rows, &claim.entry())
+        })
         .map_err(|error| match error {
             // The ledger's refusal of the cache is a refusal of memory in the
             // store a host-tables claim lies in: the shared contract's
             // (`DeviceLedgers::claim`).
-            HostTableError::Refused(seismic::memory::Refused { required, available }) => {
-                ResidencyError::Import(WeightImportError::Refused {
-                    contract: seismic::Contract::Shared,
-                    required,
-                    available,
-                    reason: format!("host table ledger refused {required} bytes ({available} available)"),
-                })
-            }
+            HostTableError::Refused(seismic::memory::Refused {
+                required,
+                available,
+            }) => ResidencyError::Import(WeightImportError::Refused {
+                contract: seismic::Contract::Shared,
+                required,
+                available,
+                reason: format!(
+                    "host table ledger refused {required} bytes ({available} available)"
+                ),
+            }),
             error => invalid(error.to_string()),
         })
 }
@@ -553,7 +595,9 @@ fn import_output(
                 radius,
             })
         }
-        None => ResidentOutput::Packed(residency.import_gguf(charges, target, descriptor, activation)?),
+        None => {
+            ResidentOutput::Packed(residency.import_gguf(charges, target, descriptor, activation)?)
+        }
     })
 }
 
@@ -572,8 +616,12 @@ pub(crate) fn import_optional_head(
         .head
         .as_ref()
         .map(|head| {
-            let embedding =
-                residency.import_gguf(charges, package.target(), &decoder.entry.embedding, activation)?;
+            let embedding = residency.import_gguf(
+                charges,
+                package.target(),
+                &decoder.entry.embedding,
+                activation,
+            )?;
             let exit_output = operators::exit_output_descriptor(decoder)
                 .map_err(|error| invalid(error.to_string()))?;
             let output = import_output(
@@ -609,7 +657,9 @@ pub(crate) fn import_optional_head(
                     operators::resident_dtype(shortlist_role.kind, activation),
                 )?;
                 if resident_weights.0.insert(shortlist_role, weight).is_some() {
-                    return Err(invalid(format!("weight role {shortlist_role:?} is bound twice")));
+                    return Err(invalid(format!(
+                        "weight role {shortlist_role:?} is bound twice"
+                    )));
                 }
             }
             Ok(ResidentHead {
@@ -651,7 +701,14 @@ fn import_draft(
         )?,
     };
     let output = match &draft.output {
-        Some(output) => import_output(output, WeightScope::Draft, artifact, residency, charges, activation)?,
+        Some(output) => import_output(
+            output,
+            WeightScope::Draft,
+            artifact,
+            residency,
+            charges,
+            activation,
+        )?,
         None => {
             let exit_output = operators::exit_output_descriptor(decoder)
                 .map_err(|error| invalid(error.to_string()))?;
@@ -693,7 +750,9 @@ fn import_draft(
             operators::resident_dtype(shortlist_role.kind, activation),
         )?;
         if resident_weights.0.insert(shortlist_role, weight).is_some() {
-            return Err(invalid(format!("weight role {shortlist_role:?} is bound twice")));
+            return Err(invalid(format!(
+                "weight role {shortlist_role:?} is bound twice"
+            )));
         }
     }
     if matches!(
@@ -738,6 +797,20 @@ pub(crate) fn import_optional_vision(
         .transpose()
 }
 
+pub(crate) fn import_optional_audio(
+    definition: &ModelDefinition,
+    package: &Package,
+    residency: &mut ResidencyStore,
+    charges: &seismic::Charges,
+) -> Result<Option<ResidentAudio>, ResidencyError> {
+    definition
+        .audio
+        .as_ref()
+        .zip(package.audio())
+        .map(|(audio, artifact)| materialize_audio(residency, charges, artifact, audio))
+        .transpose()
+}
+
 pub(crate) fn validate_definition_package(
     definition: &ModelDefinition,
     package: &Package,
@@ -753,6 +826,7 @@ pub(crate) fn validate_definition_package_for_owned(
     crate::mesh::plan::validate_sharded_definition(definition, owned_experts)
         .map_err(|error| invalid(format!("invalid model definition: {error}")))?;
     validate_projector_binding(definition.vision.is_some(), package.projector().is_some())?;
+    validate_audio_binding(definition.audio.is_some(), package.audio().is_some())?;
     // A package may carry a draft the definition leaves unselected; a bound
     // draft needs its component.
     let separate_head = definition
@@ -786,6 +860,18 @@ fn validate_projector_binding(
     Ok(())
 }
 
+fn validate_audio_binding(
+    definition_has_audio: bool,
+    package_has_audio: bool,
+) -> Result<(), ResidencyError> {
+    if definition_has_audio && !package_has_audio {
+        return Err(invalid(
+            "model definition requires an audio component, but the package has none",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn activation_dtype(dtype: ActivationDType) -> DType {
     match dtype {
         ActivationDType::F16 => DType::F16,
@@ -809,6 +895,24 @@ fn materialize_vision(
         }
     }
     Ok(ResidentVision {
+        weights: ResidentRoles(roles),
+    })
+}
+
+fn materialize_audio(
+    residency: &mut ResidencyStore,
+    charges: &seismic::Charges,
+    artifact: &GgufArtifact,
+    audio: &magnitude_family_contracts::AudioDescription,
+) -> Result<ResidentAudio, ResidencyError> {
+    let mut roles = HashMap::new();
+    for (role, descriptor) in audio.weights() {
+        let weight = residency.import_gguf_planned(charges, artifact, descriptor)?;
+        if roles.insert(role, weight).is_some() {
+            return Err(invalid(format!("weight role {role:?} is bound twice")));
+        }
+    }
+    Ok(ResidentAudio {
         weights: ResidentRoles(roles),
     })
 }
@@ -845,24 +949,24 @@ mod tests {
     #[test]
     fn load_target_without_bank_for_owned_experts_validates_and_imports_expert_owned() {
         use std::rc::Rc;
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         use magnitude_artifacts::gguf::Encoding;
         use magnitude_cost_model::{
-            solve_placement, DeviceCapability, ExpertPlacement, IndexRange, InterconnectKind,
-            LinkCurve, ModelGeometry, PlacementInput, WorkloadPrior,
+            DeviceCapability, ExpertPlacement, IndexRange, InterconnectKind, LinkCurve,
+            ModelGeometry, PlacementInput, WorkloadPrior, solve_placement,
         };
         use magnitude_state::KvCodec;
         use seismic::{BackendName, Charges, Devices, Grid};
 
-        use crate::memory::ledger::{CommittedKind, DeviceLedgers, Ledgers, LoadShape};
         use crate::memory::ClaimDemand;
-        use crate::mesh::{plan_sharded_state, shard_model_definition, MeshShardPlan};
-        use crate::planning::fixtures::{
-            fixture_manifest, routed_fixture_definition, RoutedShape,
+        use crate::memory::ledger::{CommittedKind, DeviceLedgers, Ledgers, LoadShape};
+        use crate::mesh::{MeshShardPlan, plan_sharded_state, shard_model_definition};
+        use crate::planning::fixtures::{RoutedShape, fixture_manifest, routed_fixture_definition};
+        use crate::planning::{
+            ComponentSelection, ExecutionPlanner, PlannedMethod, ResourcePlanner,
         };
-        use crate::planning::{ComponentSelection, ExecutionPlanner, PlannedMethod, ResourcePlanner};
         use crate::platform::{DeviceRequest, ReleaseRate};
         use crate::{
             AttestedPrograms, DeviceReader, ExecutionPath, LoadPools, MachineReading,
@@ -935,10 +1039,8 @@ mod tests {
             vec![IndexRange::new(0, 1), IndexRange::new(1, 2)];
         placement.sublayers.attention.kv_replicated = false;
         let vocab = definition.decoder.vocabulary;
-        placement.sublayers.vocab.ranges = vec![
-            IndexRange::new(0, vocab),
-            IndexRange::new(0, vocab),
-        ];
+        placement.sublayers.vocab.ranges =
+            vec![IndexRange::new(0, vocab), IndexRange::new(0, vocab)];
         placement.expert_placement = ExpertPlacement::ExpertOwned {
             expert_ranges: vec![IndexRange::new(0, 2), IndexRange::new(2, 4)],
             shared_owner: None,

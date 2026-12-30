@@ -103,6 +103,7 @@ pub struct GgufInspection {
 pub enum GgufRole {
     Model { embedded_mtp: bool },
     Projector,
+    Audio,
     Drafter,
 }
 
@@ -191,6 +192,7 @@ pub fn role(
 ) -> GgufRole {
     match (architecture, tensors) {
         (Some(PROJECTOR_ARCHITECTURE), _) => GgufRole::Projector,
+        (Some("whisper"), _) => GgufRole::Audio,
         (Some(architecture), _) if architectures.declares_drafter(architecture, tags) => {
             GgufRole::Drafter
         }

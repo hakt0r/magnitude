@@ -257,7 +257,7 @@ fn selection_charge(operations: &[Operation]) -> usize {
         .map(|operation| match operation {
             Operation::Forward { .. } => operation.selected_rows(),
             Operation::Head { proposals, .. } => usize::from(!proposals.is_empty()),
-            Operation::Encode { .. } => 0,
+            Operation::Encode { .. } | Operation::EncodeAudio { .. } => 0,
         })
         .sum()
 }
@@ -2151,7 +2151,8 @@ impl<F: ProgramFamily> Service<F> {
     ) -> Result<(RequestId, PublicationReceiver), AdmissionError> {
         self.time(now).map_err(AdmissionError::Refused)?;
         self.domain.stop_expert_rehome();
-        self.domain.served_request(!input.vision().is_empty());
+        self.domain
+            .served_request(!input.vision().is_empty(), !input.audio().is_empty());
         if generation.is_resident() || generation.usage().completion_tokens != 0 {
             return Err(AdmissionError::invariant("admission")(
                 "only a fresh generation can be admitted".into(),
@@ -4921,6 +4922,7 @@ impl<F: ProgramFamily> Service<F> {
             FlightOutcomes::Target(pending) => self.reconcile_target(&mut round, pending, &operations),
             FlightOutcomes::Head(pending) => self.reconcile_method(&mut round, pending, &operations),
             FlightOutcomes::Vision(item) => self.reconcile_vision(&mut round, item, &operations),
+            FlightOutcomes::Audio(item) => self.reconcile_audio(&mut round, item, &operations),
             FlightOutcomes::Priming(_) => Ok(()),
         };
         if let (Some(trace), Some(t)) = (&mut self.pre_submit, t_reconcile) {
@@ -5185,6 +5187,37 @@ impl<F: ProgramFamily> Service<F> {
         if !valid {
             return Err(invariant("service vision flight")(
                 "vision outcome differs from submitted request".into(),
+            ));
+        }
+        let Some(member) = round.members.get_mut(&request) else {
+            return self.domain.abort(item).map_err(classify_domain_error);
+        };
+        if ended(member.state.generation()) {
+            return self.domain.abort(item).map_err(classify_domain_error);
+        }
+        match self.domain.reconcile(item, PhysicalDecision::rows(0)) {
+            Ok(()) => Ok(()),
+            Err(error) if is_fatal(&error) => Err(classify_domain_error(error)),
+            Err(error) => {
+                Self::fail_member(round, request, classify_domain_error(error));
+                Ok(())
+            }
+        }
+    }
+
+    fn reconcile_audio(
+        &mut self,
+        round: &mut Round,
+        item: PendingOperationOutcome,
+        operations: &[Operation],
+    ) -> Result<(), RequestError> {
+        let request = item.request();
+        let valid = matches!(operations,
+            [Operation::EncodeAudio { request: expected, .. }] if *expected == request)
+            && matches!(item.outcome(), Outcome::Encode { .. });
+        if !valid {
+            return Err(invariant("service audio flight")(
+                "audio outcome differs from submitted request".into(),
             ));
         }
         let Some(member) = round.members.get_mut(&request) else {

@@ -3298,12 +3298,14 @@ impl ExecutionPlanDraft {
                 target: self.components.target,
                 head: None,
                 vision: self.components.vision,
+                audio: self.components.audio,
             },
             load: Box::new(load),
             programs: Box::new(programs),
             capabilities: CapabilityPlan {
                 max_draft_proposals: None,
                 vision: self.capabilities.vision,
+                audio: self.capabilities.audio,
             },
             policy: ResolvedPolicy {
                 path: self.policy.path,
@@ -5420,6 +5422,17 @@ impl ExecutionPlanner {
                 "enabled vision has no projector component",
             ));
         }
+        let audio = definition.audio.as_ref().map(|_| {
+            manifest
+                .audio
+                .as_ref()
+                .map(|audio| ArtifactComponent {
+                    kind: ArtifactComponentKind::Audio,
+                    identity: audio.identity,
+                })
+                .ok_or(PlanError::Topology("enabled audio has no audio component"))
+        });
+        let audio = audio.transpose()?;
         // The head block chains on the device, so the draft width is bounded
         // by the sealed head graphs, not by the head's depth.
         let max_draft_proposals = match method {
@@ -5462,6 +5475,7 @@ impl ExecutionPlanner {
         if programs.drafts_with_head() != matches!(method, PlannedMethod::Mtp { .. })
             || programs.draft().is_some() != matches!(method, PlannedMethod::DFlash { .. })
             || programs.vision().is_some() != selection.vision
+            || programs.audio().is_some() != definition.audio.is_some()
         {
             return Err(PlanError::Topology(
                 "enabled components and program slots disagree",
@@ -5487,12 +5501,14 @@ impl ExecutionPlanner {
                 target,
                 head,
                 vision,
+                audio,
             },
             load,
             programs,
             capabilities: CapabilityPlan {
                 max_draft_proposals,
                 vision: selection.vision,
+                audio: definition.audio.is_some(),
             },
             policy: ResolvedPolicy {
                 path,

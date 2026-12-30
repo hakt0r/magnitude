@@ -654,6 +654,9 @@ pub(crate) fn banked_weight_artifact<'a>(
         crate::planning::ArtifactComponentKind::Projector => {
             Err("a banked layer cannot come from a projector artifact")
         }
+        crate::planning::ArtifactComponentKind::Audio => {
+            Err("a banked layer cannot come from an audio artifact")
+        }
     }
 }
 

@@ -124,11 +124,20 @@ impl VerifyTurns {
     /// finished after `duration` during the open verify turn: accumulate its
     /// drafting time and step count so `launched` separates fixed host turn
     /// time from per-step head drafting time.
-    pub(super) fn head_finished(&mut self, requests: &[RequestId], steps: usize, duration: Duration) {
+    pub(super) fn head_finished(
+        &mut self,
+        requests: &[RequestId],
+        steps: usize,
+        duration: Duration,
+    ) {
         let Some(turn) = &mut self.open else {
             return;
         };
-        if steps > 0 && requests.iter().any(|request| turn.requests.contains(request)) {
+        if steps > 0
+            && requests
+                .iter()
+                .any(|request| turn.requests.contains(request))
+        {
             turn.head_duration += duration;
             turn.head_steps += steps;
         }
@@ -158,7 +167,10 @@ impl VerifyTurns {
         {
             return;
         }
-        if requests.iter().any(|request| turn.requests.contains(request)) {
+        if requests
+            .iter()
+            .any(|request| turn.requests.contains(request))
+        {
             let total = started
                 .saturating_duration_since(turn.since)
                 .saturating_sub(turn.owner)
@@ -187,8 +199,14 @@ impl VerifyTurns {
 
     /// `O(k) = fixed + k * per_step` over the regime-scoped bank-wide epoch
     /// window at `(regime, epoch)`; none before a turn is timed in `regime`.
-    pub(super) fn overhead(&self, regime: u64, epoch: u64) -> Option<magnitude_cost_model::VerifyOverhead> {
-        let (first, second) = self.latest.snapshot(crate::experts::RegimeEpoch::new(regime), epoch)?;
+    pub(super) fn overhead(
+        &self,
+        regime: u64,
+        epoch: u64,
+    ) -> Option<magnitude_cost_model::VerifyOverhead> {
+        let (first, second) = self
+            .latest
+            .snapshot(crate::experts::RegimeEpoch::new(regime), epoch)?;
         let fixed_seconds = first.fixed_seconds + second.map_or(0.0, |t| t.fixed_seconds);
         let turns = first.turns + second.map_or(0, |t| t.turns);
         if turns == 0 {
@@ -258,7 +276,9 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         match self.host_turn.take() {
             Some(turn)
                 if turn.component_epoch == component_epoch
-                    && requests.iter().any(|request| turn.requests.contains(request)) =>
+                    && requests
+                        .iter()
+                        .any(|request| turn.requests.contains(request)) =>
             {
                 (turn.since + turn.owner).min(submitted)
             }
@@ -305,6 +325,21 @@ pub struct VisionFlight<F: ProgramFamily = NativeFamily> {
 }
 
 impl<F: ProgramFamily> VisionFlight<F> {
+    pub fn completion(&mut self) -> &mut dyn Completion {
+        self.submission.completion()
+    }
+}
+
+pub struct AudioFlight<F: ProgramFamily = NativeFamily> {
+    pub(super) request: RequestId,
+    pub(super) audio: AudioRef,
+    pub(super) submission: F::AudioSubmission,
+    pub(super) started: Instant,
+    pub(super) epoch: Option<LaunchEpoch>,
+    pub(super) bindings: StateBindings,
+}
+
+impl<F: ProgramFamily> AudioFlight<F> {
     pub fn completion(&mut self) -> &mut dyn Completion {
         self.submission.completion()
     }
@@ -378,11 +413,19 @@ pub(super) struct SecuredFrontSlot<A> {
 impl<A> FrontHead<A> {
     /// The same launch, each slot's advance `advance`'s of it.
     pub(super) fn map<B>(self, mut advance: impl FnMut(A) -> B) -> FrontHead<B> {
-        let Self { slots, graph_workspace, graph_output } = self;
+        let Self {
+            slots,
+            graph_workspace,
+            graph_output,
+        } = self;
         FrontHead {
             slots: slots
                 .into_iter()
-                .map(|slot| SecuredFrontSlot { request: slot.request, advance: advance(slot.advance), selects: slot.selects })
+                .map(|slot| SecuredFrontSlot {
+                    request: slot.request,
+                    advance: advance(slot.advance),
+                    selects: slot.selects,
+                })
                 .collect(),
             graph_workspace,
             graph_output,
@@ -415,7 +458,9 @@ impl HeldFront {
                     requests
                         .get_mut(&slot.request)
                         .and_then(RequestEntry::resident_mut)
-                        .expect("invariant violated: a released front head's request is not resident")
+                        .expect(
+                            "invariant violated: a released front head's request is not resident",
+                        )
                         .put_head(slot.advance.abort());
                 }
             }
@@ -443,9 +488,16 @@ impl DueFront {
     /// leases; and what those advances join as it finishes.
     pub(super) fn into_launch(self) -> (FrontHead<TentativeAdvance>, FrontJoins) {
         match self {
-            Self::Held(HeldFront::Accepted(head)) => (head.map(TentativeAdvance::Accepted), FrontJoins::Accepted),
-            Self::Held(HeldFront::Entry(head)) => (head.map(TentativeAdvance::Successor), FrontJoins::Entry),
-            Self::Claimed(head, states) => (head.map(TentativeAdvance::Successor), FrontJoins::Claimed(states)),
+            Self::Held(HeldFront::Accepted(head)) => {
+                (head.map(TentativeAdvance::Accepted), FrontJoins::Accepted)
+            }
+            Self::Held(HeldFront::Entry(head)) => {
+                (head.map(TentativeAdvance::Successor), FrontJoins::Entry)
+            }
+            Self::Claimed(head, states) => (
+                head.map(TentativeAdvance::Successor),
+                FrontJoins::Claimed(states),
+            ),
         }
     }
 }
@@ -615,14 +667,19 @@ mod tests {
         turns.owner_worked(Duration::from_millis(7));
         turns.launched(&[req], t0 + Duration::from_millis(10), Some((0, 0)), 0);
         let clean = turns.overhead(0, 0).expect("clean turn recorded");
-        assert!((clean.fixed - 0.003).abs() < 1e-9, "expected 3 ms after subtracting owner work, got {clean:?}");
+        assert!(
+            (clean.fixed - 0.003).abs() < 1e-9,
+            "expected 3 ms after subtracting owner work, got {clean:?}"
+        );
         assert_eq!(clean.per_step, 0.0);
 
         // Epoch-spanning turn within same regime (epoch 0 -> epoch 1) with a 25 ms pause must be
         // skipped AND must not roll the window or evict the clean 3 ms turn.
         turns.begin(t0 + Duration::from_millis(20), Some((0, 0)), 0, vec![req]);
         turns.launched(&[req], t0 + Duration::from_millis(45), Some((0, 1)), 0);
-        let after_turnover = turns.overhead(0, 1).expect("clean turn survives turnover within same regime");
+        let after_turnover = turns
+            .overhead(0, 1)
+            .expect("clean turn survives turnover within same regime");
         assert!(
             (after_turnover.fixed - 0.003).abs() < 1e-9,
             "epoch-spanning turn must not contaminate or evict clean mean: {after_turnover:?}"
@@ -632,21 +689,32 @@ mod tests {
         // an open verify turn must be dropped so restore/park latency never poisons `O(k)`.
         turns.begin(t0 + Duration::from_millis(46), Some((0, 1)), 0, vec![req]);
         turns.launched(&[req], t0 + Duration::from_millis(446), Some((0, 1)), 1);
-        let after_component = turns.overhead(0, 1).expect("clean turn survives component transition");
+        let after_component = turns
+            .overhead(0, 1)
+            .expect("clean turn survives component transition");
         assert!(
             (after_component.fixed - 0.003).abs() < 1e-9,
             "component-spanning turn must not contaminate clean mean: {after_component:?}"
         );
 
         // Regime transition (regime 0 -> regime 1) makes old-regime turns inapplicable by construction.
-        assert_eq!(turns.overhead(1, 1), None, "prior-regime verify turns must not outlive their regime");
+        assert_eq!(
+            turns.overhead(1, 1),
+            None,
+            "prior-regime verify turns must not outlive their regime"
+        );
 
         // Owner work exceeding wall time saturates at 0 without panicking.
         turns.begin(t0 + Duration::from_millis(50), Some((0, 1)), 1, vec![req]);
         turns.owner_worked(Duration::from_millis(10));
         turns.launched(&[req], t0 + Duration::from_millis(52), Some((0, 1)), 1);
-        let with_zero = turns.overhead(0, 1).expect("clean turn at epoch 1 recorded");
-        assert!((with_zero.fixed - 0.0015).abs() < 1e-9, "mean of 3 ms (epoch 0) and 0 ms (epoch 1): {with_zero:?}");
+        let with_zero = turns
+            .overhead(0, 1)
+            .expect("clean turn at epoch 1 recorded");
+        assert!(
+            (with_zero.fixed - 0.0015).abs() < 1e-9,
+            "mean of 3 ms (epoch 0) and 0 ms (epoch 1): {with_zero:?}"
+        );
     }
 
     /// A verify turn containing a 15-step head transaction separates fixed host
@@ -664,11 +732,31 @@ mod tests {
         turns.launched(&[req], t0 + Duration::from_millis(227), Some((0, 0)), 0);
 
         let overhead = turns.overhead(0, 0).expect("turn recorded");
-        assert!((overhead.fixed - 0.002).abs() < 1e-9, "fixed={}", overhead.fixed);
-        assert!((overhead.per_step - 0.015).abs() < 1e-9, "per_step={}", overhead.per_step);
-        assert!((overhead.at(2) - 0.032).abs() < 1e-9, "at(2)={}", overhead.at(2));
-        assert!((overhead.at(4) - 0.062).abs() < 1e-9, "at(4)={}", overhead.at(4));
-        assert!((overhead.at(15) - 0.227).abs() < 1e-9, "at(15)={}", overhead.at(15));
+        assert!(
+            (overhead.fixed - 0.002).abs() < 1e-9,
+            "fixed={}",
+            overhead.fixed
+        );
+        assert!(
+            (overhead.per_step - 0.015).abs() < 1e-9,
+            "per_step={}",
+            overhead.per_step
+        );
+        assert!(
+            (overhead.at(2) - 0.032).abs() < 1e-9,
+            "at(2)={}",
+            overhead.at(2)
+        );
+        assert!(
+            (overhead.at(4) - 0.062).abs() < 1e-9,
+            "at(4)={}",
+            overhead.at(4)
+        );
+        assert!(
+            (overhead.at(15) - 0.227).abs() < 1e-9,
+            "at(15)={}",
+            overhead.at(15)
+        );
         assert!((turns.mean_turn(0, 0).unwrap() - 0.227).abs() < 1e-9);
 
         // Next turn: Verify(3) with 3 ms host + 45 ms for 3 head steps (15 ms/step).
@@ -677,8 +765,16 @@ mod tests {
         turns.launched(&[req], t0 + Duration::from_millis(348), Some((0, 0)), 0);
 
         let refined = turns.overhead(0, 0).expect("refined overhead");
-        assert!((refined.fixed - 0.0025).abs() < 1e-9, "fixed={}", refined.fixed);
-        assert!((refined.per_step - 0.015).abs() < 1e-9, "per_step={}", refined.per_step);
+        assert!(
+            (refined.fixed - 0.0025).abs() < 1e-9,
+            "fixed={}",
+            refined.fixed
+        );
+        assert!(
+            (refined.per_step - 0.015).abs() < 1e-9,
+            "per_step={}",
+            refined.per_step
+        );
     }
 
     #[test]

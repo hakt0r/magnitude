@@ -76,9 +76,10 @@ pub fn recognize(directory: &Directory) -> Result<Architecture, Error> {
 }
 
 pub fn inspect_package(package: &Package) -> Result<ModelDefinition, Error> {
-    inspect_components(
+    inspect_components_with(
         package.target().directory(),
         package.projector().map(|projector| projector.directory()),
+        package.audio().map(|audio| audio.directory()),
         package.identity(),
     )
 }
@@ -100,9 +101,11 @@ fn block(
             };
             Operator::Attention(Box::new(geometry.attention(&mut weight)?))
         }
-        MixerKind::Recurrent => Operator::GatedDelta(Box::new(
-            geometry.gated_delta(tensors, prefix, GateFunction::Silu)?,
-        )),
+        MixerKind::Recurrent => Operator::GatedDelta(Box::new(geometry.gated_delta(
+            tensors,
+            prefix,
+            GateFunction::Silu,
+        )?)),
     };
     let feed_forward = geometry.feed_forward(tensors, prefix, layer, intermediate)?;
     let mut weight = |name: &str, shape: &[u64]| -> Result<WeightDescriptor, Error> {
@@ -232,7 +235,10 @@ pub fn inspect_components_with(
             }
             match magnitude_family_common::projector_type(
                 projector,
-                &[("minicpmv4_7", Reader::MiniCpm), ("qwen3vl_merger", Reader::Qwen)],
+                &[
+                    ("minicpmv4_7", Reader::MiniCpm),
+                    ("qwen3vl_merger", Reader::Qwen),
+                ],
                 hidden,
             )? {
                 Reader::MiniCpm => minicpm::describe_projector(projector, hidden),

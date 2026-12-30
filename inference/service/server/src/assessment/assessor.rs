@@ -1175,6 +1175,7 @@ fn engine_release_material(
             .then(|| headers.projector().map(PathBuf::from))
             .flatten(),
         draft: headers.draft().map(PathBuf::from),
+        audio: None,
         method,
     })
 }
@@ -1237,10 +1238,25 @@ pub(crate) fn engine_material(
     } else {
         None
     };
+    let audios = components
+        .iter()
+        .filter(|component| component.role == ComponentRole::Audio)
+        .map(|component| component.path.clone())
+        .collect::<Vec<PathBuf>>();
+    let audio = match audios.as_slice() {
+        [] => None,
+        [audio] => Some(audio.clone()),
+        _ => {
+            return Err(InventoryError::InvalidRequest(
+                "model resolves more than one audio encoder".to_owned(),
+            ));
+        }
+    };
     Ok(ModelPackagePaths {
         target_shards,
         projector,
         draft,
+        audio,
         method,
     })
 }

@@ -14,7 +14,8 @@ use magnitude_engine::composition::EngineConfiguration;
 use magnitude_engine::error::ResolveError;
 use magnitude_engine::host::HostArtifacts;
 use magnitude_engine::options::{
-    ExecutionManifest, ModelMethod, ModelPolicy, PackageOptions, ProjectorSelection, standard_service_limits,
+    ExecutionManifest, ModelMethod, ModelPolicy, PackageOptions, ProjectorSelection,
+    standard_service_limits,
 };
 use magnitude_executor::ExecutionPath;
 use magnitude_executor::platform::ReleaseRate;
@@ -130,7 +131,10 @@ impl ResolvedConfigurations {
         configuration: &'a ModelServingConfiguration,
     ) -> BoxFuture<'a, Result<HeldConfiguration, InventoryError>> {
         Box::pin(async move {
-            let (input, package_ids) = (installed_bundle(&configuration.bundle), configuration.bundle.package_ids());
+            let (input, package_ids) = (
+                installed_bundle(&configuration.bundle),
+                configuration.bundle.package_ids(),
+            );
             let material = self.models.resolve_bundle(input).await?;
             let paths = engine_material(&material)?;
             let context_tokens = configuration.profile.context_length;
@@ -147,9 +151,14 @@ impl ResolvedConfigurations {
             };
             let configuration = self
                 .cache
-                .resolve(key, || self.resolve_material(paths, package_ids, context_tokens))
+                .resolve(key, || {
+                    self.resolve_material(paths, package_ids, context_tokens)
+                })
                 .await?;
-            Ok(HeldConfiguration { configuration, _material: material })
+            Ok(HeldConfiguration {
+                configuration,
+                _material: material,
+            })
         })
     }
 
@@ -188,12 +197,8 @@ impl ResolvedConfigurations {
         if package_ids.is_empty() {
             return;
         }
-        self.cache.evict_where(|config| {
-            config
-                .package_ids
-                .iter()
-                .any(|id| package_ids.contains(id))
-        });
+        self.cache
+            .evict_where(|config| config.package_ids.iter().any(|id| package_ids.contains(id)));
     }
 
     /// Drop retained idle configurations (and their tokenizer/template
@@ -224,9 +229,14 @@ fn engine_configuration(
                 None => ProjectorSelection::Disabled,
             },
             draft: package.draft.filter(|_| !bounds.plain),
+            audio: package.audio,
         },
         model: ModelPolicy {
-            method: if bounds.plain { ModelMethod::Plain } else { package.method },
+            method: if bounds.plain {
+                ModelMethod::Plain
+            } else {
+                package.method
+            },
             weight_bound: bounds.weight_bound,
             ..serving_policy()
         },
@@ -260,9 +270,11 @@ fn installed_bundle(bundle: &ServableModelBundle) -> ModelBundleInput {
             target: installed(&target.id),
             draft_source: match draft_source {
                 SpeculativeDraftSource::Embedded => SpeculativeDraftSourceInput::Embedded,
-                SpeculativeDraftSource::Separate { draft } => SpeculativeDraftSourceInput::Separate {
-                    draft: installed(&draft.id),
-                },
+                SpeculativeDraftSource::Separate { draft } => {
+                    SpeculativeDraftSourceInput::Separate {
+                        draft: installed(&draft.id),
+                    }
+                }
             },
             method: method.clone(),
             vision: *vision,
@@ -431,6 +443,7 @@ mod tests {
             projector: None,
             draft: Some(path("MAGNITUDE_TEST_DRAFT_GGUF")),
             method,
+            audio: None,
         }
     }
 
@@ -481,7 +494,10 @@ mod tests {
                 panic!("a resolution failure is a model operation failure")
             };
             assert_eq!(code, "invalid_model_configuration");
-            assert!(message.contains("the package's draft is DSpark"), "{message}");
+            assert!(
+                message.contains("the package's draft is DSpark"),
+                "{message}"
+            );
         }
     }
 
@@ -495,6 +511,7 @@ mod tests {
                 projector: None,
                 draft: None,
                 method: ModelMethod::Plain,
+                audio: None,
             },
             std::env::temp_dir(),
             ReleaseRate::of_machine(None),
@@ -527,8 +544,7 @@ mod tests {
     /// resolution and those still held stay in memory.
     #[tokio::test]
     async fn a_long_run_of_resolutions_keeps_only_the_recent_and_the_held() {
-        let cache =
-            ResolutionCache::<String, ServableModelBundleKey>::new(RETAINED_CONFIGURATIONS);
+        let cache = ResolutionCache::<String, ServableModelBundleKey>::new(RETAINED_CONFIGURATIONS);
         let resolutions = std::sync::atomic::AtomicUsize::new(0);
         let resident = resolve_counting(&cache, 0, &resolutions).await;
         for round in 0..2_000 {
@@ -565,8 +581,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failure_is_not_kept() {
-        let cache =
-            ResolutionCache::<String, ServableModelBundleKey>::new(RETAINED_CONFIGURATIONS);
+        let cache = ResolutionCache::<String, ServableModelBundleKey>::new(RETAINED_CONFIGURATIONS);
         let resolutions = std::sync::atomic::AtomicUsize::new(0);
         let failed = cache
             .resolve(key(9), || async { Err::<Arc<String>, _>("unreadable") })
@@ -587,20 +602,35 @@ mod tests {
         drop(first);
         drop(second);
         assert_eq!(cache.sizes(), (2, 2));
-        assert!(weak_first.upgrade().is_some(), "recent entry stays alive before eviction");
+        assert!(
+            weak_first.upgrade().is_some(),
+            "recent entry stays alive before eviction"
+        );
 
         // Evict only model 1; its Arc drops immediately while model 2 stays cached.
         cache.evict_where(|value| value == "model 1");
-        assert!(weak_first.upgrade().is_none(), "evicted entry must be dropped immediately");
-        assert!(weak_second.upgrade().is_some(), "unrelated entry must stay cached");
+        assert!(
+            weak_first.upgrade().is_none(),
+            "evicted entry must be dropped immediately"
+        );
+        assert!(
+            weak_second.upgrade().is_some(),
+            "unrelated entry must stay cached"
+        );
         assert_eq!(cache.sizes(), (1, 1));
 
         // Re-resolving model 1 resolves fresh; model 2 is still a cache hit.
         let before = resolutions.load(std::sync::atomic::Ordering::Relaxed);
         let _ = resolve_counting(&cache, 2, &resolutions).await;
-        assert_eq!(resolutions.load(std::sync::atomic::Ordering::Relaxed), before);
+        assert_eq!(
+            resolutions.load(std::sync::atomic::Ordering::Relaxed),
+            before
+        );
         let _ = resolve_counting(&cache, 1, &resolutions).await;
-        assert_eq!(resolutions.load(std::sync::atomic::Ordering::Relaxed), before + 1);
+        assert_eq!(
+            resolutions.load(std::sync::atomic::Ordering::Relaxed),
+            before + 1
+        );
     }
 
     #[tokio::test]

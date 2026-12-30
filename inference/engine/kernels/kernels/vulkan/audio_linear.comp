@@ -1,0 +1,40 @@
+// audio_linear: one thread per (output column, row), the F32 dot over the
+// input row, then the bias, activation and optional F32 residual.
+#include "lib/vision/vision.glsl"
+
+#define X_KIND ELEMENT_OF(SEISMIC_X)
+#define WEIGHT_KIND ELEMENT_OF(SEISMIC_WEIGHT)
+#define BIAS_KIND ELEMENT_OF(SEISMIC_BIAS)
+
+void audio_linear() {
+    const uint64_t n = SEISMIC_DIM_N;
+    const uint64_t column = uint64_t(SEISMIC_THREAD)
+        + uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x);
+    if (column >= n)
+        return;
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t k = SEISMIC_DIM_K;
+    const uint64_t x_base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+    const uint64_t weight_base = SEISMIC_PTR(SEISMIC_BUFFER_WEIGHT);
+    float sum = 0.0;
+    for (uint64_t source = 0; source < k; ++source) {
+        const float x = element_at(X_KIND, x_base,
+            row * SEISMIC_X_STRIDE_0 + source * SEISMIC_X_STRIDE_1);
+        const float w = element_at(WEIGHT_KIND, weight_base,
+            column * SEISMIC_WEIGHT_STRIDE_0 + source * SEISMIC_WEIGHT_STRIDE_1);
+        sum = fma(x, w, sum);
+    }
+    if (SEISMIC_DIM_NB == 1) {
+        sum += element_at(BIAS_KIND, SEISMIC_PTR(SEISMIC_BUFFER_BIAS),
+            column * SEISMIC_BIAS_STRIDE_1);
+    }
+    const int activation = int(SEISMIC_PARAM_ACTIVATION);
+    if (activation != 0)
+        sum = vision_activate(activation, sum);
+    if (SEISMIC_DIM_NR == 1) {
+        sum += element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_RESIDUAL)
+            + (row * SEISMIC_RESIDUAL_STRIDE_1 + column * SEISMIC_RESIDUAL_STRIDE_2) * 4ul);
+    }
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + column * SEISMIC_RESULT_0_STRIDE_1, sum);
+}

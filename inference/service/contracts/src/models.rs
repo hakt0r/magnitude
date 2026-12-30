@@ -417,6 +417,7 @@ mod schema {
         Weights,
         Projector,
         Draft,
+        Audio,
         Mtp,
         Auxiliary,
     }
@@ -479,6 +480,11 @@ mod schema {
         #[serde(rename_all = "camelCase")]
         ProjectorFor {
             projector_file_id: ModelFileId,
+            weights_file_id: ModelFileId,
+        },
+        #[serde(rename_all = "camelCase")]
+        AudioFor {
+            audio_file_id: ModelFileId,
             weights_file_id: ModelFileId,
         },
         #[serde(rename_all = "camelCase")]

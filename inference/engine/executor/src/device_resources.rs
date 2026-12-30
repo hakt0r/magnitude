@@ -5,7 +5,7 @@
 //! storage without extending any resource lifetime.
 
 use crate::{GraphOutputTensor, ResourceDomainId};
-use magnitude_family_contracts::PreparedVisionInput;
+use magnitude_family_contracts::{PreparedAudioInput, PreparedVisionInput};
 use seismic::{Device, Tensor};
 use std::{
     cell::RefCell,
@@ -40,7 +40,10 @@ struct OwnedTensor {
 
 impl OwnedTensor {
     fn new(tensor: Tensor, claims: Vec<crate::memory::ledger::Claim>) -> TensorBacking {
-        TensorBacking::Owned(Rc::new(Self { tensor: Some(tensor), claims }))
+        TensorBacking::Owned(Rc::new(Self {
+            tensor: Some(tensor),
+            claims,
+        }))
     }
 }
 
@@ -54,7 +57,10 @@ impl Drop for OwnedTensor {
 impl TensorBacking {
     fn tensor(&self) -> &Tensor {
         match self {
-            Self::Owned(owned) => owned.tensor.as_ref().expect("an owned tensor is held until it drops"),
+            Self::Owned(owned) => owned
+                .tensor
+                .as_ref()
+                .expect("an owned tensor is held until it drops"),
             Self::Graph(tensor) => tensor.tensor(),
         }
     }
@@ -86,7 +92,10 @@ impl fmt::Debug for FeatureAllocation {
         formatter
             .debug_struct("FeatureAllocation")
             .field("tensor", &self.tensor)
-            .field("padded", &self.padded.as_ref().map(|t| t.tensor().extents()))
+            .field(
+                "padded",
+                &self.padded.as_ref().map(|t| t.tensor().extents()),
+            )
             .field("boundary", &self.boundary)
             .field("rows", &self.rows)
             .field("width", &self.width)
@@ -107,13 +116,22 @@ impl FeatureAllocation {
     pub(crate) fn graph_conditioning(&self, entry_rows: usize) -> Option<GraphOutputTensor> {
         let needed = entry_rows as u64;
         if let Some(padded) = &self.padded {
-            if padded.tensor().extents().first().is_some_and(|&rows| rows >= needed) {
+            if padded
+                .tensor()
+                .extents()
+                .first()
+                .is_some_and(|&rows| rows >= needed)
+            {
                 return Some(padded.clone());
             }
         }
         match self.tensor.as_ref() {
             Some(TensorBacking::Graph(tensor))
-                if tensor.tensor().extents().first().is_some_and(|&rows| rows >= needed) =>
+                if tensor
+                    .tensor()
+                    .extents()
+                    .first()
+                    .is_some_and(|&rows| rows >= needed) =>
             {
                 Some(tensor.clone())
             }
@@ -362,8 +380,7 @@ impl FeatureRef {
             .slice(0..count)?
             .read_to_host()
             .map_err(|error| ResourceError::Tensor(error.to_string()))?;
-        crate::FeatureRows::new(bytes.into(), count)
-            .map_err(|_| ResourceError::InvalidFeatureShape)
+        crate::FeatureRows::new(bytes.into(), count).map_err(|_| ResourceError::InvalidFeatureShape)
     }
 
     pub fn rows(&self) -> usize {
@@ -541,6 +558,96 @@ impl Ord for ImageRef {
     }
 }
 
+struct AudioAllocation {
+    encoder_rows: usize,
+    output_rows: usize,
+    prepared: Option<PreparedAudioInput>,
+}
+
+#[derive(Clone)]
+pub struct AudioRef {
+    domain: ResourceDomainId,
+    allocation: Rc<AudioAllocation>,
+}
+
+impl AudioRef {
+    pub fn prepared(
+        domain: ResourceDomainId,
+        input: PreparedAudioInput,
+        encoder_rows: usize,
+        output_rows: usize,
+    ) -> Result<Self, ResourceError> {
+        if encoder_rows == 0 || output_rows == 0 || input.valid_frames() == 0 {
+            return Err(ResourceError::InvalidAudioShape);
+        }
+        Ok(Self {
+            domain,
+            allocation: Rc::new(AudioAllocation {
+                encoder_rows,
+                output_rows,
+                prepared: Some(input),
+            }),
+        })
+    }
+    pub fn domain(&self) -> &ResourceDomainId {
+        &self.domain
+    }
+    pub fn encoder_rows(&self) -> usize {
+        self.allocation.encoder_rows
+    }
+    pub fn output_rows(&self) -> usize {
+        self.allocation.output_rows
+    }
+    pub fn valid_frames(&self) -> usize {
+        self.allocation
+            .prepared
+            .as_ref()
+            .map_or(0, PreparedAudioInput::valid_frames)
+    }
+    pub fn prepared_input(&self) -> Result<PreparedAudioInput, ResourceError> {
+        self.allocation
+            .prepared
+            .clone()
+            .ok_or(ResourceError::LogicalLease)
+    }
+    fn address(&self) -> usize {
+        Rc::as_ptr(&self.allocation) as usize
+    }
+}
+
+impl fmt::Debug for AudioRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AudioRef")
+            .field("domain", &self.domain)
+            .field("encoder_rows", &self.encoder_rows())
+            .finish_non_exhaustive()
+    }
+}
+impl PartialEq for AudioRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.domain == other.domain && Rc::ptr_eq(&self.allocation, &other.allocation)
+    }
+}
+impl Eq for AudioRef {}
+impl Hash for AudioRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.domain.hash(state);
+        self.address().hash(state);
+    }
+}
+impl PartialOrd for AudioRef {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for AudioRef {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.domain
+            .cmp(&other.domain)
+            .then_with(|| self.address().cmp(&other.address()))
+    }
+}
+
 #[derive(Clone)]
 pub struct ResourceDomain {
     id: ResourceDomainId,
@@ -583,7 +690,11 @@ impl ResourceDomain {
 
     /// Publish `tensor` as features the domain owns, kept with `claims`,
     /// those its allocation was made under, until its last view drops.
-    pub fn publish_features(&self, tensor: Tensor, claims: Vec<crate::memory::ledger::Claim>) -> Result<FeatureRef, ResourceError> {
+    pub fn publish_features(
+        &self,
+        tensor: Tensor,
+        claims: Vec<crate::memory::ledger::Claim>,
+    ) -> Result<FeatureRef, ResourceError> {
         let observation = tensor.observe_storage();
         let feature = self.publish_feature_backing(OwnedTensor::new(tensor, claims), None)?;
         let mut census = self.owned_features.borrow_mut();
@@ -743,6 +854,7 @@ pub enum ResourceError {
     ForeignDomain,
     LogicalLease,
     InvalidImageShape,
+    InvalidAudioShape,
     InvalidFeatureShape,
     InvalidConditioningShape,
     InvalidConditioningRanges,
@@ -767,11 +879,17 @@ mod tests {
     #[test]
     fn standalone_feature_census_is_shared_and_does_not_retain_allocations() {
         let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
-        let device = crate::test_support::open_backend(&catalog, seismic::BackendName::Cpu).expect("the CPU backend opens");
+        let device = crate::test_support::open_backend(&catalog, seismic::BackendName::Cpu)
+            .expect("the CPU backend opens");
         let domain = ResourceDomain::new(ResourceDomainId::new("census").unwrap(), Rc::new(device));
         let feature = domain
             .publish_features(
-                Tensor::zeros(&seismic::Charges::tally(domain.device()), seismic::Element::bf16(), &[1, 32]).unwrap(),
+                Tensor::zeros(
+                    &seismic::Charges::tally(domain.device()),
+                    seismic::Element::bf16(),
+                    &[1, 32],
+                )
+                .unwrap(),
                 Vec::new(),
             )
             .unwrap();

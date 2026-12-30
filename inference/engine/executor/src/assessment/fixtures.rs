@@ -175,12 +175,13 @@ use magnitude_artifacts::{
 };
 use magnitude_family_contracts::{
     ActivationDType, ActivationFunction, Attention, AttentionGate, Block, Decoder, DenseFfn,
-    EmbeddingScale, EntryForm, ExitForm, ExitNorm, ExpertSelection, FeedForwardUp, GateFunction, GateProjection,
-    RecurrentDecay, RecurrentGate,
-    GatedDelta, HeadNorm, HistoryRows, HistorySource, InputNorm, InputSemantics,
-    MediaRowAttention, ProjectedRows, RowProducer, RowRounding, TokenDomain, ModelDefinition, Operator, OutputForm, OutputProjection,
-    QueryKeys, QueryProjection, RecurrentHeadMapping, ResidualForm, RmsNorm, Rotary, RouteNormalization, RoutedFfn, Router, RouterInput, ScoreFunction,
-    SharedExpert, SharedExpertGate, Sublayer, ValueNorm, ValueSource, WeightDescriptor,
+    EmbeddingScale, EntryForm, ExitForm, ExitNorm, ExpertSelection, FeedForwardUp, GateFunction,
+    GateProjection, GatedDelta, HeadNorm, HistoryRows, HistorySource, InputNorm, InputSemantics,
+    MediaRowAttention, ModelDefinition, Operator, OutputForm, OutputProjection, ProjectedRows,
+    QueryKeys, QueryProjection, RecurrentDecay, RecurrentGate, RecurrentHeadMapping, ResidualForm,
+    RmsNorm, Rotary, RouteNormalization, RoutedFfn, Router, RouterInput, RowProducer, RowRounding,
+    ScoreFunction, SharedExpert, SharedExpertGate, Sublayer, TokenDomain, ValueNorm, ValueSource,
+    WeightDescriptor,
 };
 
 /// A header-shaped definition and manifest of a declared configuration.
@@ -253,8 +254,8 @@ pub(crate) fn declared_model(
                 gate: AttentionGate::Interleaved {
                     function: GateFunction::Sigmoid,
                 },
-                history: vec![HistorySource::visible(HistoryRows::Own(RowProducer::Projected(
-                    ProjectedRows {
+                history: vec![HistorySource::visible(HistoryRows::Own(
+                    RowProducer::Projected(ProjectedRows {
                         key: tensor(
                             name("attn_k"),
                             vec![c.kv_heads * c.head_width, c.hidden],
@@ -275,8 +276,8 @@ pub(crate) fn declared_model(
                         value_conv: None,
                         domain: TokenDomain::Token,
                         rounding: RowRounding::None,
-                    },
-                )))],
+                    }),
+                ))],
                 query_norm: HeadNorm::Rms(rms(tensor(
                     name("attn_q_norm"),
                     vec![c.head_width],
@@ -484,7 +485,7 @@ pub(crate) fn declared_model(
         },
         projector: None,
         draft: None,
+        audio: None,
     };
     (definition, manifest)
 }
-

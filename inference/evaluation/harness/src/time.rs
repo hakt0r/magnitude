@@ -2380,6 +2380,7 @@ fn assessment(artifacts: &Artifacts, options: &EngineOptions) -> Result<Assessme
         projector: None,
         draft: None,
         method: ModelMethod::Plain,
+        audio: None,
     };
     let prepared = prepare_model_assessment(&package, &structure).map_err(|error| error.to_string())?;
     Ok(Assessment {

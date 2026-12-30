@@ -5,24 +5,33 @@
 //! loads all share that value, a load's bounded to the images its device
 //! encodes. They never open a device.
 
-use crate::error::{ArtifactError, RequestError, ResolveError, UnsupportedModel, UnsupportedReason};
+use crate::error::{
+    ArtifactError, RequestError, ResolveError, UnsupportedModel, UnsupportedReason,
+};
 use crate::families;
 use crate::options::InputModalities;
 use magnitude_artifacts::{
-    ImageProcessor, InputLayout, Package, PackageIdentity, TokenId, TokenizerPayload,
+    AudioProcessor, ImageProcessor, InputLayout, Package, PackageIdentity, TokenId,
+    TokenizerPayload,
     gguf::{Directory, Value},
+    media::PreparedMedia,
 };
 use magnitude_chat::{
     ByteBpeTokenizer, SpecialTokens, TemplateBundle, TemplateInspection,
     artifacts::{gguf_byte_bpe, gguf_templates},
     request::ImageInput,
 };
-use magnitude_executor::{image_cell_limit, MAX_IMAGE_CELLS};
+use magnitude_executor::{MAX_IMAGE_CELLS, image_cell_limit};
 use magnitude_family_contracts::{
-    FamilyError, MarkerTokens, ModelDefinition, ModelFamily, ModelInputAdapter,
-    PreparedModelInput, TokenPlan,
+    FamilyError, MarkerTokens, ModelDefinition, ModelFamily, ModelInputAdapter, PreparedModelInput,
+    TokenPlan,
 };
-use std::{fmt, ops::Range, path::{Path, PathBuf}, sync::Arc};
+use std::{
+    fmt,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// The package's chat and input semantics: tokenizer, templates, media
 /// processor and the recognized family's input adapter. Holds only pure
@@ -47,6 +56,7 @@ pub struct HostArtifacts {
     /// The templates' header-only chat facts, established once.
     inspection: TemplateInspection,
     media: Option<ImageProcessor>,
+    audio: Option<AudioProcessor>,
     input_adapter: Arc<dyn ModelInputAdapter + Send + Sync>,
 }
 
@@ -59,7 +69,9 @@ impl MarkerTokens for TokenizerMarkers<'_> {
             .encode(text, SpecialTokens::Recognize)
             .map_err(FamilyError::invalid)?;
         let [token] = tokens.as_slice() else {
-            return Err(FamilyError::invalid(format!("special token {text:?} is not atomic")));
+            return Err(FamilyError::invalid(format!(
+                "special token {text:?} is not atomic"
+            )));
         };
         if self.0.piece(*token, false).map_err(FamilyError::invalid)? != text.as_bytes() {
             return Err(FamilyError::invalid(format!(
@@ -120,9 +132,11 @@ pub fn interpret_target(
     family: &dyn ModelFamily,
     target: &Directory,
     projector: Option<&Directory>,
+    audio: Option<&Directory>,
     identity: PackageIdentity,
 ) -> Result<InterpretedTarget, UnsupportedModel> {
-    let bound = projector.map(|projector| family.inspect(target, Some(projector), identity));
+    let bound = projector
+        .map(|projector| family.inspect_with_audio(target, Some(projector), audio, identity));
     let refusal = match bound {
         Some(Ok(definition)) => {
             return Ok(InterpretedTarget {
@@ -136,7 +150,7 @@ pub fn interpret_target(
         )),
         None => None,
     };
-    let definition = family.inspect(target, None, identity)?;
+    let definition = family.inspect_with_audio(target, None, audio, identity)?;
     Ok(InterpretedTarget {
         definition,
         projector_unavailable: refusal,
@@ -202,6 +216,7 @@ pub fn package_definition(
         family,
         target,
         package.projector().map(|projector| projector.directory()),
+        package.audio().map(|audio| audio.directory()),
         package.identity(),
     )
     .map_err(ResolveError::Unsupported)?;
@@ -236,8 +251,13 @@ pub fn bind_draft(
     match draft.value("general.architecture").and_then(Value::string) {
         Some(magnitude_family_qwen4exp::FAMILY_ID) => {
             match magnitude_family_qwen4exp::inspect_head(draft, &declared) {
-                Ok(head) => AdmittedDefinition::bound(ModelDefinition { head: Some(head), ..declared }),
-                Err(error) => AdmittedDefinition::without(declared, DraftUnavailable::PredictionHead(error)),
+                Ok(head) => AdmittedDefinition::bound(ModelDefinition {
+                    head: Some(head),
+                    ..declared
+                }),
+                Err(error) => {
+                    AdmittedDefinition::without(declared, DraftUnavailable::PredictionHead(error))
+                }
             }
         }
         Some(arch) if magnitude_family_nemochonk::ARCHITECTURES.contains(&arch) => {
@@ -317,7 +337,8 @@ impl HostArtifacts {
             .and_then(ByteBpeTokenizer::new)
             .map_err(|error| ResolveError::Unsupported(error.into()))?,
         );
-        if u64::try_from(tokenizer.vocabulary()).ok() != Some(definition.decoder.active_vocabulary())
+        if u64::try_from(tokenizer.vocabulary()).ok()
+            != Some(definition.decoder.active_vocabulary())
         {
             return Err(ResolveError::Unsupported(vocabulary_mismatch(
                 package.tokenizer(),
@@ -329,6 +350,7 @@ impl HostArtifacts {
             .inspect_cached()
             .map_err(|detail| ResolveError::Unsupported(UnsupportedModel::chat_template(detail)))?;
         let media = media_processor(&definition).map_err(unsupported)?;
+        let audio = audio_processor(&definition).map_err(unsupported)?;
         let input_adapter = family
             .input_adapter(&definition, &TokenizerMarkers(&tokenizer))
             .map_err(|error| ResolveError::Unsupported(error.into()))?
@@ -366,6 +388,7 @@ impl HostArtifacts {
             templates: Arc::new(templates),
             inspection,
             media,
+            audio,
             input_adapter,
         })
     }
@@ -385,6 +408,7 @@ impl HostArtifacts {
         let mut bounded = (*self).clone();
         bound_images(&mut bounded.definition, cells)?;
         bounded.media = media_processor(&bounded.definition)?;
+        bounded.audio = audio_processor(&bounded.definition)?;
         Ok(Arc::new(bounded))
     }
 
@@ -464,6 +488,46 @@ impl HostArtifacts {
         InputModalities::of(self.family, &self.definition)
     }
 
+    /// The loaded model's audio processor, when it accepts audio.
+    pub fn audio_processor(&self) -> Option<&AudioProcessor> {
+        self.audio.as_ref()
+    }
+
+    /// Prepare tokens and one PCM clip into the numerical input contract:
+    /// the family expands the clip's placeholder into its encoded feature
+    /// rows and installs the audio span.
+    pub fn prepare_audio_input(
+        &self,
+        tokens: Vec<TokenId>,
+        media_slots: Vec<Range<usize>>,
+        pcm: &[f32],
+    ) -> Result<PreparedModelInput, RequestError> {
+        let invalid = |reason: String| RequestError::InvalidRequest { reason };
+        let processor = self
+            .audio
+            .as_ref()
+            .ok_or_else(|| invalid("the loaded model has no audio processor".into()))?;
+        let prepared = processor.prepare_offline(pcm).map_err(invalid)?;
+        self.prepare_media(&self.definition, tokens, media_slots, vec![prepared])
+    }
+
+    /// Prepare tokens and one PCM clip bounded by the declared capability,
+    /// for host-only sizing.
+    pub fn prepare_count_audio_input(
+        &self,
+        tokens: Vec<TokenId>,
+        media_slots: Vec<Range<usize>>,
+        pcm: &[f32],
+    ) -> Result<PreparedModelInput, RequestError> {
+        let invalid = |reason: String| RequestError::InvalidRequest { reason };
+        let processor = self
+            .audio
+            .as_ref()
+            .ok_or_else(|| invalid("the loaded model has no audio processor".into()))?;
+        let prepared = processor.prepare_offline(pcm).map_err(invalid)?;
+        self.prepare_media(&self.declared, tokens, media_slots, vec![prepared])
+    }
+
     /// Run the processor bound into the package identity over the request's
     /// images and let the family adapter install the resulting spans and
     /// coordinates. Bounded by the served context.
@@ -495,9 +559,6 @@ impl HostArtifacts {
         images: &[ImageInput],
     ) -> Result<PreparedModelInput, RequestError> {
         let invalid = |reason: String| RequestError::InvalidRequest { reason };
-        let layout = InputLayout::new(tokens.len(), Vec::new()).map_err(invalid)?;
-        let token_plan = TokenPlan::with_media_slots(tokens, layout, media_slots)
-            .map_err(|error| invalid(error.to_string()))?;
         let media = if images.is_empty() {
             Vec::new()
         } else {
@@ -511,6 +572,20 @@ impl HostArtifacts {
                 .collect::<Vec<_>>();
             vec![processor.prepare(&encoded).map_err(invalid)?]
         };
+        self.prepare_media(definition, tokens, media_slots, media)
+    }
+
+    fn prepare_media(
+        &self,
+        definition: &ModelDefinition,
+        tokens: Vec<TokenId>,
+        media_slots: Vec<Range<usize>>,
+        media: Vec<PreparedMedia>,
+    ) -> Result<PreparedModelInput, RequestError> {
+        let invalid = |reason: String| RequestError::InvalidRequest { reason };
+        let layout = InputLayout::new(tokens.len(), Vec::new()).map_err(invalid)?;
+        let token_plan = TokenPlan::with_media_slots(tokens, layout, media_slots)
+            .map_err(|error| invalid(error.to_string()))?;
         self.input_adapter
             .prepare(definition, token_plan, &media)
             .map_err(|error| invalid(error.to_string()))
@@ -541,10 +616,27 @@ fn media_processor(definition: &ModelDefinition) -> Result<Option<ImageProcessor
         .transpose()
 }
 
+/// The media processor of `definition`'s audio encoder, when it reads audio.
+fn audio_processor(definition: &ModelDefinition) -> Result<Option<AudioProcessor>, String> {
+    definition
+        .audio
+        .as_ref()
+        .map(|audio| {
+            let config = audio
+                .audio_processor_config()
+                .map_err(|error| error.to_string())?;
+            AudioProcessor::new(config)
+        })
+        .transpose()
+}
+
 /// A tokenizer whose vocabulary is not the model's: the package's tokenizer
 /// scheme is one this model cannot use.
 pub(crate) fn vocabulary_mismatch(payload: &TokenizerPayload) -> UnsupportedModel {
-    tokenizer_refusal(payload, "tokenizer vocabulary differs from model vocabulary")
+    tokenizer_refusal(
+        payload,
+        "tokenizer vocabulary differs from model vocabulary",
+    )
 }
 
 /// The package's tokenizer scheme, refused for `detail`.
@@ -552,7 +644,12 @@ pub(crate) fn tokenizer_refusal(
     payload: &TokenizerPayload,
     detail: impl Into<String>,
 ) -> UnsupportedModel {
-    let text = |key: &str| payload.value(key).and_then(Value::string).map(str::to_owned);
+    let text = |key: &str| {
+        payload
+            .value(key)
+            .and_then(Value::string)
+            .map(str::to_owned)
+    };
     UnsupportedModel::reason(
         UnsupportedReason::Tokenizer {
             model: text("tokenizer.ggml.model").unwrap_or_default(),
@@ -648,11 +745,7 @@ mod tests {
         };
         let qwen = magnitude_family_qwen35::Qwen35Family;
         let target = qwen
-            .inspect(
-                &headers::target("qwen3.6-35b-a3b:gguf:q4"),
-                None,
-                identity,
-            )
+            .inspect(&headers::target("qwen3.6-35b-a3b:gguf:q4"), None, identity)
             .unwrap();
         // A Gemma assistant reaches the assistant family, which names why it
         // is not a draft of this target; the target is kept whole.
@@ -743,7 +836,9 @@ mod tests {
             }]
         );
         assert_eq!(
-            reasons(DraftUnavailable::Block(Error::MissingWeight("fc.weight".into()))),
+            reasons(DraftUnavailable::Block(Error::MissingWeight(
+                "fc.weight".into()
+            ))),
             [UnsupportedReason::Unreadable]
         );
         assert_eq!(
@@ -764,7 +859,7 @@ mod tests {
     #[test]
     fn a_large_image_is_resized_to_the_cells_its_device_encodes() {
         use magnitude_artifacts::{ArtifactIdentity, PackageIdentity};
-        use magnitude_executor::{max_image_cells, CPU_IMAGE_CELLS};
+        use magnitude_executor::{CPU_IMAGE_CELLS, max_image_cells};
         use magnitude_family_common::headers;
         use seismic::BackendName;
         let mut resolved = magnitude_family_qwen35::Qwen35Family
@@ -802,8 +897,14 @@ mod tests {
             let mut load = resolved.clone();
             bound_images(&mut load, cells).unwrap();
             let resized = encoded(&load, 1600, 2560);
-            assert!(resized <= cells, "{backend:?}: {resized} cells over {cells}");
-            assert!(resized * 4 >= large * 3, "{backend:?}: {resized} cells, not ~{large}");
+            assert!(
+                resized <= cells,
+                "{backend:?}: {resized} cells over {cells}"
+            );
+            assert!(
+                resized * 4 >= large * 3,
+                "{backend:?}: {resized} cells, not ~{large}"
+            );
             assert_eq!(encoded(&load, 256, 256), small, "{backend:?}");
         }
     }

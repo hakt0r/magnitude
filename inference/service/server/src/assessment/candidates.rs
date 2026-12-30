@@ -2965,6 +2965,7 @@ impl ManagedModelCandidates {
                     .and_then(|_| headers.projector().map(PathBuf::from)),
                 draft: None,
                 method,
+                audio: None,
             };
             return Ok((paths, CandidateHeaderSource::Release(headers)));
         }
@@ -2973,6 +2974,7 @@ impl ManagedModelCandidates {
             projector: target.projector.clone(),
             draft: drafter.map(|drafter| drafter.path.clone()),
             method,
+            audio: None,
         };
         let known = target
             .headers

@@ -11,6 +11,7 @@ use super::{
     planned_element, planned_readout, planned_scalable,
 };
 use crate::error::PlanError;
+use crate::operators::audio::{AudioKernel, AudioProgram};
 use crate::operators::routed::GeneralRoutedBinding;
 use crate::operators::short_conv::ShortConvBinding;
 use crate::operators::state_space::StateSpaceBinding;
@@ -733,6 +734,25 @@ impl VisionProgramPlan {
     }
 }
 
+/// The audio encoder's program (`operators::audio`): its distinct kernel
+/// specializations in first-use order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioProgramPlan {
+    kernels: Vec<AudioKernel>,
+}
+
+impl AudioProgramPlan {
+    pub(crate) fn new(program: &AudioProgram) -> Self {
+        Self {
+            kernels: program.kernels().into_iter().cloned().collect(),
+        }
+    }
+
+    pub fn kernels(&self) -> &[AudioKernel] {
+        &self.kernels
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateProgramPlan {
     copies: Vec<Element>,
@@ -771,6 +791,7 @@ pub struct ProgramPlan {
     target: TargetProgramPlan,
     drafter: Option<Box<DrafterProgramPlan>>,
     vision: Option<VisionProgramPlan>,
+    audio: Option<AudioProgramPlan>,
     state: StateProgramPlan,
 }
 
@@ -782,6 +803,7 @@ impl ProgramPlan {
         target: TargetProgramPlan,
         drafter: Option<DrafterProgramPlan>,
         vision: Option<VisionProgramPlan>,
+        audio: Option<AudioProgramPlan>,
         state: StateProgramPlan,
     ) -> Result<Self, PlanError> {
         let is_draft = matches!(drafter, Some(DrafterProgramPlan::Draft(_)));
@@ -832,6 +854,7 @@ impl ProgramPlan {
                 })
             || !drafter_matches
             || vision.is_some() != definition.vision.is_some()
+            || audio.is_some() != definition.audio.is_some()
         {
             return Err(PlanError::Topology(
                 "program slots disagree with model topology",
@@ -843,6 +866,7 @@ impl ProgramPlan {
             target,
             drafter: drafter.map(Box::new),
             vision,
+            audio,
             state,
         })
     }
@@ -903,6 +927,10 @@ impl ProgramPlan {
         self.vision.as_ref()
     }
 
+    pub fn audio(&self) -> Option<&AudioProgramPlan> {
+        self.audio.as_ref()
+    }
+
     pub fn state(&self) -> &StateProgramPlan {
         &self.state
     }
@@ -948,6 +976,7 @@ pub(super) fn derive_program_plan(
     target: &[WeightPlan],
     head: Option<&[WeightPlan]>,
     vision: Option<&[WeightPlan]>,
+    audio: Option<&[WeightPlan]>,
     host_tables: &[HostTablePlan],
     readout_choices: &[super::ReadoutClassChoice],
     bank: Option<&super::ExpertBankPlan>,
@@ -962,6 +991,7 @@ pub(super) fn derive_program_plan(
         .iter()
         .chain(head.unwrap_or_default())
         .chain(vision.unwrap_or_default())
+        .chain(audio.unwrap_or_default())
         .filter_map(ImportProgramSlot::required_for)
     {
         if seen_imports.insert(slot) {
@@ -1411,6 +1441,20 @@ pub(super) fn derive_program_plan(
             ));
         }
     };
+    let audio_program = match (definition.audio.as_deref(), audio) {
+        (Some(description), Some(weights)) => {
+            let program = operators::audio::audio_program(description, &|role| {
+                lookup(weights, role.scope, role.kind)
+            })?;
+            Some(AudioProgramPlan::new(&program))
+        }
+        (_, None) => None,
+        _ => {
+            return Err(PlanError::Topology(
+                "audio component and definition disagree",
+            ));
+        }
+    };
     let mut copies = vec![
         Element::f32(),
         Element::f16(),
@@ -1438,6 +1482,7 @@ pub(super) fn derive_program_plan(
         target_program,
         drafter,
         vision_program,
+        audio_program,
         state,
     )
 }

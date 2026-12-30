@@ -14,9 +14,9 @@
 
 use super::AssessmentError;
 use crate::{
-    resident_layout, AssessmentGraphResourceBounds, AssessmentMemoryTerms, ComponentSelection,
-    ExecutionPath, ModelLoadPlan, PlanError, PlannedMethod, ResourceCapacity, ResourceLimits,
-    ResourcePlanner, UnstreamedExperts,
+    AssessmentGraphResourceBounds, AssessmentMemoryTerms, ComponentSelection, ExecutionPath,
+    ModelLoadPlan, PlanError, PlannedMethod, ResourceCapacity, ResourceLimits, ResourcePlanner,
+    UnstreamedExperts, resident_layout,
 };
 use magnitude_artifacts::catalog_headers::{CatalogComponent, ComponentRole};
 use magnitude_artifacts::{
@@ -39,7 +39,10 @@ use std::path::Path;
 /// alone. DeepSeek V4.1 Flash is disabled for users until it passes on real
 /// text, but its loads plan on every backend, so a call outside a
 /// declaration's domain at its shapes fails here, not at a device's load.
-const REQUIRED: [&str; 2] = ["qwen3.8-flash-next:gguf:q6", "deepseek-v4.1-flash:gguf:mxfp4"];
+const REQUIRED: [&str; 2] = [
+    "qwen3.8-flash-next:gguf:q6",
+    "deepseek-v4.1-flash:gguf:mxfp4",
+];
 
 /// Whether the catalog serves a model: it is listed in `catalog/models.json`.
 pub(super) fn serves() -> impl Fn(&str) -> bool + Sync {
@@ -84,8 +87,15 @@ pub(super) const LIMITS: ResourceLimits = ResourceLimits {
 
 /// Every catalog target the catalog serves ([`serves`]) and the executor
 /// admits, by catalog model ID, with its definition and its package alone.
-pub(super) fn served_targets() -> Vec<(String, magnitude_family_contracts::ModelDefinition, PackageManifest)> {
-    let identity = PackageIdentity { target: ArtifactIdentity([7; 32]), projector: None };
+pub(super) fn served_targets() -> Vec<(
+    String,
+    magnitude_family_contracts::ModelDefinition,
+    PackageManifest,
+)> {
+    let identity = PackageIdentity {
+        target: ArtifactIdentity([7; 32]),
+        projector: None,
+    };
     let served = serves();
     let mut targets = Vec::new();
     for component in headers::index() {
@@ -104,15 +114,28 @@ pub(super) fn served_targets() -> Vec<(String, magnitude_family_contracts::Model
         if crate::operators::admit(&definition, false).is_err() {
             continue;
         }
-        targets.push((name.to_owned(), definition, target_manifest(component.file(), &target, identity)));
+        targets.push((
+            name.to_owned(),
+            definition,
+            target_manifest(component.file(), &target, identity),
+        ));
     }
     targets
 }
 
 /// Pinned artifact `name`'s target, as [`served_targets`] gives a catalog
 /// target's.
-pub(super) fn artifact_target(name: &str) -> (String, magnitude_family_contracts::ModelDefinition, PackageManifest) {
-    let identity = PackageIdentity { target: ArtifactIdentity([7; 32]), projector: None };
+pub(super) fn artifact_target(
+    name: &str,
+) -> (
+    String,
+    magnitude_family_contracts::ModelDefinition,
+    PackageManifest,
+) {
+    let identity = PackageIdentity {
+        target: ArtifactIdentity([7; 32]),
+        projector: None,
+    };
     let target = headers::artifact(name);
     let family = FAMILIES
         .iter()
@@ -121,7 +144,11 @@ pub(super) fn artifact_target(name: &str) -> (String, magnitude_family_contracts
     let definition = family
         .inspect(&target, None, identity)
         .unwrap_or_else(|error| panic!("{name}: its family inspects it: {error}"));
-    (name.to_owned(), definition, target_manifest(Path::new(name), &target, identity))
+    (
+        name.to_owned(),
+        definition,
+        target_manifest(Path::new(name), &target, identity),
+    )
 }
 
 /// The catalog's targets on `backend`, each derived on its own thread: a
@@ -141,24 +168,46 @@ fn every_admitted_catalog_target_derives_complete_terms_on(backend: BackendName)
             .map(|_| {
                 seismic::threads::spawn_scoped(scope, "catalog-derive", || {
                     let mut derived = Vec::new();
-                    while let Some(component) = targets.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        derived.push((component.model.as_str(), derive_target(component, backend, required(component.model.as_str()))));
+                    while let Some(component) =
+                        targets.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        derived.push((
+                            component.model.as_str(),
+                            derive_target(component, backend, required(component.model.as_str())),
+                        ));
                     }
                     derived
-                }).expect("invariant violated: the host starts a thread")
+                })
+                .expect("invariant violated: the host starts a thread")
             })
             .collect::<Vec<_>>();
-        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect::<BTreeMap<_, _>>()
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect::<BTreeMap<_, _>>()
     });
-    let lines = |pick: fn(&Derived) -> &Vec<String>| derived.values().flat_map(pick).cloned().collect::<Vec<_>>();
-    let (admitted, refused, failures) = (lines(|d| &d.admitted), lines(|d| &d.refused), lines(|d| &d.failures));
+    let lines = |pick: fn(&Derived) -> &Vec<String>| {
+        derived.values().flat_map(pick).cloned().collect::<Vec<_>>()
+    };
+    let (admitted, refused, failures) = (
+        lines(|d| &d.admitted),
+        lines(|d| &d.refused),
+        lines(|d| &d.failures),
+    );
     println!("refused:\n  {}", refused.join("\n  "));
-    assert!(failures.is_empty(), "failing targets:\n  {}", failures.join("\n  "));
+    assert!(
+        failures.is_empty(),
+        "failing targets:\n  {}",
+        failures.join("\n  ")
+    );
     assert!(!admitted.is_empty());
     // Every required target is in the catalog's headers and admitted on the
     // backend.
     for name in REQUIRED {
-        assert!(derived.contains_key(name), "required target {name} has no catalog header");
+        assert!(
+            derived.contains_key(name),
+            "required target {name} has no catalog header"
+        );
         let prefix = format!("{name} {} resident:", backend.as_str());
         assert!(
             admitted.iter().any(|line| line.starts_with(&prefix)),
@@ -207,7 +256,11 @@ fn derive_target(component: &CatalogComponent, backend: BackendName, required: b
         projector: None,
     };
     let mut derived = Derived::default();
-    let Derived { admitted, refused, failures } = &mut derived;
+    let Derived {
+        admitted,
+        refused,
+        failures,
+    } = &mut derived;
     let name = component.model.as_str();
     let target = headers::component(component);
     let Some(family) = FAMILIES.iter().find(|family| family.recognizes(&target)) else {
@@ -219,7 +272,12 @@ fn derive_target(component: &CatalogComponent, backend: BackendName, required: b
     let definition = match family.inspect(&target, None, identity) {
         Ok(definition) => definition,
         Err(error) => {
-            sort(format!("{name}: its family fails to inspect it: {error}"), required, failures, refused);
+            sort(
+                format!("{name}: its family fails to inspect it: {error}"),
+                required,
+                failures,
+                refused,
+            );
             return derived;
         }
     };
@@ -233,7 +291,12 @@ fn derive_target(component: &CatalogComponent, backend: BackendName, required: b
         // A required target derives its load on every backend; another
         // may lack a resident form.
         Err(error) => {
-            sort(format!("{name} {}: {error}", backend.as_str()), required, failures, refused);
+            sort(
+                format!("{name} {}: {error}", backend.as_str()),
+                required,
+                failures,
+                refused,
+            );
             return derived;
         }
     };
@@ -241,29 +304,49 @@ fn derive_target(component: &CatalogComponent, backend: BackendName, required: b
     // floor: what the most constrained streamed load holds. Experts that do
     // not stream are refused with their reason.
     let banked = match recorded_substrate(&definition, backend) {
-        Ok(substrate) => Some(load.bank_floor(&definition, 1, LIMITS.flights(), substrate).and_then(|floor| {
-            load.clone().with_expert_bank(&definition, floor, None, 1, LIMITS.flights(), substrate)
-        })),
+        Ok(substrate) => Some(
+            load.bank_floor(&definition, 1, LIMITS.flights(), substrate)
+                .and_then(|floor| {
+                    load.clone().with_expert_bank(
+                        &definition,
+                        floor,
+                        None,
+                        1,
+                        LIMITS.flights(),
+                        substrate,
+                    )
+                }),
+        ),
         // A required target that routes experts streams them on every backend
         // whose recorded device streams experts at all: only a fact of the
         // device or its backend refuses it.
         Err(PlanError::Unstreamed(reason)) => {
             let line = format!("{name} {} banked: {reason}", backend.as_str());
-            match required && !matches!(reason, UnstreamedExperts::Unrouted) && !refused_by_the_device(&reason) {
+            match required
+                && !matches!(reason, UnstreamedExperts::Unrouted)
+                && !refused_by_the_device(&reason)
+            {
                 true => failures.push(line),
                 false => refused.push(line),
             }
             None
         }
         Err(error) => {
-            sort(format!("{name} {} banked: {error}", backend.as_str()), required, failures, refused);
+            sort(
+                format!("{name} {} banked: {error}", backend.as_str()),
+                required,
+                failures,
+                refused,
+            );
             None
         }
     };
     // Every routed form streams: a bank that refuses one fails.
-    let loads = std::iter::once(("resident", Ok(load))).chain(banked.map(|banked| ("banked", banked)));
+    let loads =
+        std::iter::once(("resident", Ok(load))).chain(banked.map(|banked| ("banked", banked)));
     for (form, load) in loads {
-        let line = |error: &dyn std::fmt::Display| format!("{name} {} {form}: {error}", backend.as_str());
+        let line =
+            |error: &dyn std::fmt::Display| format!("{name} {} {form}: {error}", backend.as_str());
         match load.map(|load| derive_terms(&definition, &load, SELECTION, backend)) {
             Err(error) => sort(line(&error), required, failures, refused),
             Ok(Ok(terms)) => admitted.push(line(&terms)),
@@ -303,7 +386,10 @@ pub(super) const SELECTION: ComponentSelection = ComponentSelection {
 
 /// The target with its draft head, as a load that drafts through it selects
 /// it.
-const HEAD_SELECTION: ComponentSelection = ComponentSelection { head: true, vision: false };
+const HEAD_SELECTION: ComponentSelection = ComponentSelection {
+    head: true,
+    vision: false,
+};
 
 /// The package of catalog target `component` alone, its directory
 /// `target`.
@@ -324,6 +410,7 @@ pub(super) fn target_manifest(
         },
         projector: None,
         draft: None,
+        audio: None,
     }
 }
 
@@ -335,7 +422,14 @@ pub(super) fn plain_load(
     backend: BackendName,
 ) -> Result<ModelLoadPlan, String> {
     let layout = resident_layout(ExecutionPath::Native, backend);
-    ModelLoadPlan::derive(manifest, definition, SELECTION, layout, PlannedMethod::Plain, LIMITS)
+    ModelLoadPlan::derive(
+        manifest,
+        definition,
+        SELECTION,
+        layout,
+        PlannedMethod::Plain,
+        LIMITS,
+    )
 }
 
 /// Where the experts of `definition` stream on `backend`: the substrate of
@@ -391,7 +485,8 @@ fn every_streamed_record_converts_on_the_host_as_its_reference() {
         let definition = family
             .inspect(&target, None, identity)
             .unwrap_or_else(|error| panic!("{name}: its family inspects it: {error}"));
-        crate::operators::admit(&definition, false).unwrap_or_else(|error| panic!("{name}: admitted: {error}"));
+        crate::operators::admit(&definition, false)
+            .unwrap_or_else(|error| panic!("{name}: admitted: {error}"));
         // Only a target that routes experts streams them.
         let routes = definition
             .decoder
@@ -402,17 +497,28 @@ fn every_streamed_record_converts_on_the_host_as_its_reference() {
         }
         let manifest = target_manifest(component.file(), &target, identity);
         for backend in BackendName::ALL {
-            let load = plain_load(&manifest, &definition, backend)
-                .unwrap_or_else(|error| panic!("{name}: its plain load plans on {}: {error}", backend.as_str()));
+            let load = plain_load(&manifest, &definition, backend).unwrap_or_else(|error| {
+                panic!(
+                    "{name}: its plain load plans on {}: {error}",
+                    backend.as_str()
+                )
+            });
             let substrate = match recorded_substrate(&definition, backend) {
                 Ok(substrate) => substrate,
                 Err(PlanError::Unstreamed(reason)) if refused_by_the_device(&reason) => continue,
-                Err(error) => panic!("{name}: its bank's substrate on {}: {error}", backend.as_str()),
+                Err(error) => panic!(
+                    "{name}: its bank's substrate on {}: {error}",
+                    backend.as_str()
+                ),
             };
             let banked = load
                 .bank_floor(&definition, 1, LIMITS.flights(), substrate)
-                .and_then(|floor| load.with_expert_bank(&definition, floor, None, 1, LIMITS.flights(), substrate))
-                .unwrap_or_else(|error| panic!("{name}: its bank plans on {}: {error}", backend.as_str()));
+                .and_then(|floor| {
+                    load.with_expert_bank(&definition, floor, None, 1, LIMITS.flights(), substrate)
+                })
+                .unwrap_or_else(|error| {
+                    panic!("{name}: its bank plans on {}: {error}", backend.as_str())
+                });
             let bank = banked.expert_bank().expect("a banked load has a bank");
             for group in bank.groups() {
                 for (_, tensor) in group.record.iter() {
@@ -428,7 +534,10 @@ fn every_streamed_record_converts_on_the_host_as_its_reference() {
         }
     }
     assert!(
-        forms.keys().any(|(backend, _, resident, _)| *backend == BackendName::Cuda && resident.ends_with("@mma16")),
+        forms
+            .keys()
+            .any(|(backend, _, resident, _)| *backend == BackendName::Cuda
+                && resident.ends_with("@mma16")),
         "some catalog target streams mma16 records on CUDA: {forms:?}"
     );
     for ((backend, source, resident, [n, k]), targets) in &forms {
@@ -436,7 +545,12 @@ fn every_streamed_record_converts_on_the_host_as_its_reference() {
             seismic::Element::named(source).unwrap(),
             seismic::Element::named(resident).unwrap(),
         );
-        let context = format!("{} {} -> {} [{n}, {k}] of {targets:?}", backend.as_str(), source.name(), resident.name());
+        let context = format!(
+            "{} {} -> {} [{n}, {k}] of {targets:?}",
+            backend.as_str(),
+            source.name(),
+            resident.name()
+        );
         // A record resident as stored lands as its bytes.
         if source == resident {
             println!("{context}: resident as stored");
@@ -447,9 +561,15 @@ fn every_streamed_record_converts_on_the_host_as_its_reference() {
         let (n, k) = (*n as usize, *k as usize);
         let (tile, record) = (conversion.tile(), conversion.source_bytes(n, k));
         let bytes = (0..record)
-            .map(|index| (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29) as u8)
+            .map(|index| {
+                (index as u64)
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    .rotate_left(29) as u8
+            })
             .collect();
-        let stored = resident.repack_source(source, &[n as u64, k as u64], bytes).unwrap();
+        let stored = resident
+            .repack_source(source, &[n as u64, k as u64], bytes)
+            .unwrap();
         let expected = resident
             .repack_reference(source, &[n as u64, k as u64], &stored)
             .unwrap_or_else(|| panic!("{context}: no reference"));
@@ -480,14 +600,24 @@ fn recorded_allocations(backend: BackendName) -> seismic::NativeAllocations {
     use seismic::fixtures::recorded;
     [recorded::m4_pro(), recorded::rtx3090()]
         .iter()
-        .find_map(|topology| topology.executors().iter().find(|executor| executor.backend() == backend).map(|executor| executor.limits().allocations()))
+        .find_map(|topology| {
+            topology
+                .executors()
+                .iter()
+                .find(|executor| executor.backend() == backend)
+                .map(|executor| executor.limits().allocations())
+        })
         .unwrap_or(seismic::NativeAllocations::EXACT)
 }
 
 fn recorded_host_tier(backend: BackendName) -> Option<crate::planning::HostTier> {
     use seismic::fixtures::recorded;
     for topology in [recorded::m4_pro(), recorded::rtx3090()] {
-        if let Some(executor) = topology.executors().iter().find(|executor| executor.backend() == backend) {
+        if let Some(executor) = topology
+            .executors()
+            .iter()
+            .find(|executor| executor.backend() == backend)
+        {
             return crate::platform::host_tier(&topology, executor);
         }
     }
@@ -526,7 +656,8 @@ fn derive_terms(
     let demands = [KvCodec::Dense, KvCodec::AffineK8V4]
         .into_iter()
         .map(|codec| {
-            let demand = crate::assessment::demand::tests::demand_on(definition, load, codec, backend)?;
+            let demand =
+                crate::assessment::demand::tests::demand_on(definition, load, codec, backend)?;
             // Every call's launches at one and at the decode rows' most.
             for call in &demand.calls {
                 for rows in [1, magnitude_kernels::constants::VERIFY_ROWS] {
@@ -592,7 +723,9 @@ fn derive_terms(
                     .sum::<u64>()
             ))
         }
-        (Ok(demands), Ok(_), Ok(_)) => Err(Underived::failed(format!("an empty decode step: {demands:?}"))),
+        (Ok(demands), Ok(_), Ok(_)) => Err(Underived::failed(format!(
+            "an empty decode step: {demands:?}"
+        ))),
         (demands, memory, graphs) => {
             let demands = demands.err();
             // The memory and graph terms read the same kernel inventory, so
@@ -625,7 +758,10 @@ struct Underived {
 
 impl Underived {
     fn failed(line: String) -> Self {
-        Self { line, unoffered: false }
+        Self {
+            line,
+            unoffered: false,
+        }
     }
 }
 
@@ -685,7 +821,9 @@ const SEPARATE_DRAFTS: [(Header, Header, &dyn ModelFamily); 6] = [
 /// explicit attention semantics for each named draft. These do not establish
 /// admission of the captured artifacts; binary-header admission is qualified
 /// separately by the DFlash family's publication test.
-pub(super) fn synthetic_separate_draft_directory(draft: Header) -> magnitude_artifacts::gguf::Directory {
+pub(super) fn synthetic_separate_draft_directory(
+    draft: Header,
+) -> magnitude_artifacts::gguf::Directory {
     use magnitude_artifacts::gguf::{Metadata, Value};
     let causal: &[bool] = match draft {
         Header::Catalog("qwen3.6-35b-a3b:gguf:q4", ComponentRole::Draft) => {
@@ -713,7 +851,10 @@ fn synthetic_separate_drafts_plan_and_charge_every_graph_class() {
     for (target, draft, family) in SEPARATE_DRAFTS {
         plan_and_charge_separate_draft(
             (&target.to_string(), &target.directory()),
-            (&draft.to_string(), &synthetic_separate_draft_directory(draft)),
+            (
+                &draft.to_string(),
+                &synthetic_separate_draft_directory(draft),
+            ),
             family,
         );
     }
@@ -796,6 +937,7 @@ fn plan_and_charge_separate_draft(
             target: component(target_file, &target, identity.target),
             projector: None,
             draft: Some(component(draft_file, &draft, ArtifactIdentity([9; 32]))),
+            audio: None,
         };
         let selection = ComponentSelection {
             head: true,
@@ -828,8 +970,9 @@ fn plan_and_charge_separate_draft(
         for backend in BackendName::ALL {
             let context = format!("{draft_file} {}", backend.as_str());
             let layout = resident_layout(ExecutionPath::Native, backend);
-            let load = ModelLoadPlan::derive(&manifest, &definition, selection, layout, method, LIMITS)
-                .unwrap_or_else(|error| panic!("{context}: {error}"));
+            let load =
+                ModelLoadPlan::derive(&manifest, &definition, selection, layout, method, LIMITS)
+                    .unwrap_or_else(|error| panic!("{context}: {error}"));
             let terms = AssessmentMemoryTerms::derive(
                 &definition,
                 &load,
@@ -903,13 +1046,17 @@ fn plan_and_charge_separate_draft(
 /// Every served target that has a catalog draft ([`served_targets`]), with
 /// its definition bound with the draft ([`bind_catalog_draft`]: a separate
 /// draft or a draft head) and its package carrying the draft's file.
-pub(super) fn served_drafted_targets() -> Vec<(String, magnitude_family_contracts::ModelDefinition, PackageManifest)> {
+pub(super) fn served_drafted_targets() -> Vec<(
+    String,
+    magnitude_family_contracts::ModelDefinition,
+    PackageManifest,
+)> {
     served_targets()
         .into_iter()
         .filter_map(|(name, declared, manifest)| {
-            let component = headers::index()
-                .iter()
-                .find(|component| component.model.as_str() == name && component.role == ComponentRole::Draft)?;
+            let component = headers::index().iter().find(|component| {
+                component.model.as_str() == name && component.role == ComponentRole::Draft
+            })?;
             let draft = headers::component(component);
             let family = FAMILIES
                 .iter()
@@ -1004,7 +1151,12 @@ fn every_catalog_variant_lists_kernels_over_every_finalized_readout() {
             components
                 .iter()
                 .find(|component| component.role == role)
-                .map(|component| (component.file().to_path_buf(), headers::component(component)))
+                .map(|component| {
+                    (
+                        component.file().to_path_buf(),
+                        headers::component(component),
+                    )
+                })
         };
         let projector = file(ComponentRole::Projector);
         let draft = file(ComponentRole::Draft);
@@ -1059,6 +1211,7 @@ fn every_catalog_variant_lists_kernels_over_every_finalized_readout() {
                         component(file, directory, identity.projector.unwrap())
                     }),
                     draft: draft_component,
+                    audio: None,
                 };
                 let selection = ComponentSelection {
                     head,
@@ -1152,14 +1305,20 @@ impl TraceTally {
         let began = std::time::Instant::now();
         let outlined = outline();
         let elapsed = began.elapsed();
-        let tally = if traces() == before { &mut self.answered } else { &mut self.recorded };
+        let tally = if traces() == before {
+            &mut self.answered
+        } else {
+            &mut self.recorded
+        };
         *tally = (tally.0 + 1, tally.1 + elapsed);
         outlined
     }
 
     /// Print the tally over `rows` rows, `traces` traces recorded in all.
     fn report(&self, rows: usize, traces: usize) {
-        let mean = |(count, total): (u32, std::time::Duration)| total.checked_div(count.max(1)).unwrap_or_default();
+        let mean = |(count, total): (u32, std::time::Duration)| {
+            total.checked_div(count.max(1)).unwrap_or_default()
+        };
         println!(
             "{rows} rows; {traces} traces recorded for {} outlines ({:?} each), {} outlines answered by a trace ({:?} each)",
             self.recorded.0,
@@ -1183,7 +1342,11 @@ fn state_at_limits(
         method,
         KvCodec::AffineK8V4,
         LIMITS,
-        ResourceCapacity { domain_bytes: 64 << 30, tensor_operations: crate::TensorOperations::Absent, allocations: seismic::NativeAllocations::EXACT },
+        ResourceCapacity {
+            domain_bytes: 64 << 30,
+            tensor_operations: crate::TensorOperations::Absent,
+            allocations: seismic::NativeAllocations::EXACT,
+        },
     )
 }
 
@@ -1191,8 +1354,15 @@ fn state_at_limits(
 /// plan heap and bound heap.
 fn class_terms<'a, C: crate::programs::graph::draft::Certified + 'a>(
     certified: impl IntoIterator<Item = &'a C>,
-) -> Vec<(seismic::NativeGraphStorageBytes, seismic::HostHeap, seismic::HostHeap)> {
-    certified.into_iter().map(|class| (class.storage_bytes(), class.plan_heap(), class.bound_heap())).collect()
+) -> Vec<(
+    seismic::NativeGraphStorageBytes,
+    seismic::HostHeap,
+    seismic::HostHeap,
+)> {
+    certified
+        .into_iter()
+        .map(|class| (class.storage_bytes(), class.plan_heap(), class.bound_heap()))
+        .collect()
 }
 
 /// A served draft head's load at the standard service's limits on
@@ -1206,9 +1376,11 @@ fn head_plans(
     method: PlannedMethod,
 ) -> Option<(ModelLoadPlan, crate::StateResourcePlan, crate::ProgramPlan)> {
     let layout = resident_layout(ExecutionPath::Native, backend);
-    let load = ModelLoadPlan::derive(manifest, definition, HEAD_SELECTION, layout, method, LIMITS).ok()?;
+    let load =
+        ModelLoadPlan::derive(manifest, definition, HEAD_SELECTION, layout, method, LIMITS).ok()?;
     let line = format!("{name} {}", backend.as_str());
-    let state = state_at_limits(definition, &load, method).unwrap_or_else(|error| panic!("{line}: its state plans: {error}"));
+    let state = state_at_limits(definition, &load, method)
+        .unwrap_or_else(|error| panic!("{line}: its state plans: {error}"));
     let program = load
         .program_plan(definition, KvCodec::AffineK8V4)
         .unwrap_or_else(|error| panic!("{line}: its program plan: {error}"));
@@ -1218,9 +1390,24 @@ fn head_plans(
 /// Every served target's heads: each target's own (from its file alone)
 /// and its catalog draft's ([`served_drafted_targets`]), each named by the
 /// component it comes from.
-fn served_heads() -> impl Iterator<Item = (&'static str, (String, magnitude_family_contracts::ModelDefinition, PackageManifest))> {
-    (served_targets().into_iter().map(|target| ("target", target)))
-        .chain(served_drafted_targets().into_iter().map(|drafted| ("draft", drafted)))
+fn served_heads() -> impl Iterator<
+    Item = (
+        &'static str,
+        (
+            String,
+            magnitude_family_contracts::ModelDefinition,
+            PackageManifest,
+        ),
+    ),
+> {
+    (served_targets()
+        .into_iter()
+        .map(|target| ("target", target)))
+    .chain(
+        served_drafted_targets()
+            .into_iter()
+            .map(|drafted| ("draft", drafted)),
+    )
 }
 
 /// A draft head's method in the tests of its graph traces.
@@ -1238,7 +1425,9 @@ const HEAD_METHOD: PlannedMethod = PlannedMethod::Mtp {
 /// many traces were recorded for how many outlines, and the time of an
 /// outline a trace answered against one it recorded, are printed.
 fn every_served_target_outlines_its_state_copies_from_traces(backend: BackendName) {
-    use crate::programs::native_state::{certify_copy_family, copy_traces_recorded, state_copy_classes};
+    use crate::programs::native_state::{
+        certify_copy_family, copy_traces_recorded, state_copy_classes,
+    };
     let row_classes = magnitude_batching::row_classes(LIMITS.max_launch_rows)
         .into_iter()
         .map(|rows| rows as u64)
@@ -1254,14 +1443,18 @@ fn every_served_target_outlines_its_state_copies_from_traces(backend: BackendNam
             .unwrap_or_else(|error| panic!("{line}: its state plans: {error}"));
         let classes = state_copy_classes(state.target_state(), state.head_state(), &row_classes)
             .unwrap_or_else(|error| panic!("{line}: its copy classes: {error}"));
-        let outlined = tally.outline(copy_traces_recorded, || certify_copy_family::<crate::programs::graph::sizing::SizingOutline>(backend, &classes));
+        let outlined = tally.outline(copy_traces_recorded, || {
+            certify_copy_family::<crate::programs::graph::sizing::SizingOutline>(backend, &classes)
+        });
         let certified = certify_copy_family::<seismic::NativeGraphLayout>(backend, &classes);
         rows += 1;
         match (outlined, certified) {
             (Ok((storage, graphs, outlines)), Ok((held, recorded_graphs, layouts))) => {
                 let (outlined, laid) = (class_terms(&outlines), class_terms(&layouts));
                 if storage != held || graphs != recorded_graphs || outlined != laid {
-                    failures.push(format!("{line}: outlined {storage:?} {outlined:?}, laid out {held:?} {laid:?}"));
+                    failures.push(format!(
+                        "{line}: outlined {storage:?} {outlined:?}, laid out {held:?} {laid:?}"
+                    ));
                 }
             }
             (outlined, certified) => failures.push(format!(
@@ -1273,7 +1466,12 @@ fn every_served_target_outlines_its_state_copies_from_traces(backend: BackendNam
     }
     tally.report(rows, copy_traces_recorded());
     assert!(rows > 0);
-    assert!(failures.is_empty(), "{} of {rows} rows differ:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {rows} rows differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -1307,44 +1505,80 @@ fn every_served_target_outlines_its_state_copies_from_traces_on_vulkan() {
 /// storage, plan heap and bound heap. The counts of traces recorded, and the
 /// time of an outline a trace answered against one it recorded, are printed.
 fn every_served_head_outlines_its_graphs_from_traces(backend: BackendName) {
-    use crate::programs::native_head::{certify_head_family, head_graph_classes, head_traces_recorded};
+    use crate::programs::native_head::{
+        certify_head_family, head_graph_classes, head_traces_recorded,
+    };
     let (mut rows, mut failures, mut tally) = (0, Vec::new(), TraceTally::default());
     for (component, (name, definition, manifest)) in served_heads() {
         let Some(head) = definition.head.as_ref() else {
             continue;
         };
-        if !matches!(crate::operators::head_form(head, &definition.decoder), Ok(crate::operators::HeadForm::Causal)) {
+        if !matches!(
+            crate::operators::head_form(head, &definition.decoder),
+            Ok(crate::operators::HeadForm::Causal)
+        ) {
             continue;
         }
         let head_block = crate::operators::CausalHeadBlock::of(head, &head.blocks[0])
             .unwrap_or_else(|error| panic!("{name}: its head block: {error}"));
         // A target need not have a resident form on every backend.
-        let Some((load, state, program)) = head_plans(&name, &definition, &manifest, backend, HEAD_METHOD) else {
+        let Some((load, state, program)) =
+            head_plans(&name, &definition, &manifest, backend, HEAD_METHOD)
+        else {
             continue;
         };
         let line = format!("{name} {component} {}", backend.as_str());
         let (Some(head_program), Some(head_state)) = (program.head(), state.head_state()) else {
             panic!("{line}: a selected causal head plans no head program or state");
         };
-        let geometry = head_state.head_geometry().unwrap_or_else(|error| panic!("{line}: {error}"));
-        let classes = head_graph_classes(LIMITS, geometry, HEAD_METHOD.draft_rows(), load.chains_front(), head_program.has_bank())
+        let geometry = head_state
+            .head_geometry()
+            .unwrap_or_else(|error| panic!("{line}: {error}"));
+        let classes = head_graph_classes(
+            LIMITS,
+            geometry,
+            HEAD_METHOD.draft_rows(),
+            load.chains_front(),
+            head_program.has_bank(),
+        )
         .unwrap_or_else(|error| panic!("{line}: its head classes: {error}"));
         let binding = head_program.blocks()[0];
         let outlined = tally.outline(head_traces_recorded, || {
-            certify_head_family::<crate::programs::graph::sizing::SizingOutline>(backend, &load, &definition.decoder, head_block, binding, &classes)
-                .map(|(storage, outlines)| (storage, class_terms(outlines.values())))
+            certify_head_family::<crate::programs::graph::sizing::SizingOutline>(
+                backend,
+                &load,
+                &definition.decoder,
+                head_block,
+                binding,
+                &classes,
+            )
+            .map(|(storage, outlines)| (storage, class_terms(outlines.values())))
         });
-        let laid = certify_head_family::<seismic::NativeGraphLayout>(backend, &load, &definition.decoder, head_block, binding, &classes)
-            .map(|(storage, layouts)| (storage, class_terms(layouts.values())));
+        let laid = certify_head_family::<seismic::NativeGraphLayout>(
+            backend,
+            &load,
+            &definition.decoder,
+            head_block,
+            binding,
+            &classes,
+        )
+        .map(|(storage, layouts)| (storage, class_terms(layouts.values())));
         rows += 1;
         match (outlined, laid) {
             (Ok(outlined), Ok(laid)) if outlined == laid => {}
-            (outlined, laid) => failures.push(format!("{line}: outlined {outlined:?}, laid out {laid:?}")),
+            (outlined, laid) => {
+                failures.push(format!("{line}: outlined {outlined:?}, laid out {laid:?}"))
+            }
         }
     }
     tally.report(rows, head_traces_recorded());
     assert!(rows > 0);
-    assert!(failures.is_empty(), "{} of {rows} rows differ:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {rows} rows differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -1379,18 +1613,24 @@ fn every_served_head_outlines_its_graphs_from_traces_on_vulkan() {
 /// `every_served_head_outlines_its_graphs_from_traces`).
 fn every_served_shared_head_outlines_its_graphs_from_traces(backend: BackendName) {
     use crate::programs::native_shared_head::{
-        SharedHeadGeometry, certify_shared_head_family, shared_head_graph_classes, shared_head_traces_recorded,
+        SharedHeadGeometry, certify_shared_head_family, shared_head_graph_classes,
+        shared_head_traces_recorded,
     };
     let (mut rows, mut failures, mut tally) = (0, Vec::new(), TraceTally::default());
     for (component, (name, definition, manifest)) in served_heads() {
         let Some(head) = definition.head.as_ref() else {
             continue;
         };
-        if !matches!(crate::operators::head_form(head, &definition.decoder), Ok(crate::operators::HeadForm::Shared(_))) {
+        if !matches!(
+            crate::operators::head_form(head, &definition.decoder),
+            Ok(crate::operators::HeadForm::Shared(_))
+        ) {
             continue;
         }
         // A target need not have a resident form on every backend.
-        let Some((load, state, program)) = head_plans(&name, &definition, &manifest, backend, HEAD_METHOD) else {
+        let Some((load, state, program)) =
+            head_plans(&name, &definition, &manifest, backend, HEAD_METHOD)
+        else {
             continue;
         };
         let line = format!("{name} {component} {}", backend.as_str());
@@ -1402,20 +1642,37 @@ fn every_served_shared_head_outlines_its_graphs_from_traces(backend: BackendName
         let classes = shared_head_graph_classes(LIMITS, HEAD_METHOD.draft_rows())
             .unwrap_or_else(|error| panic!("{line}: its shared head classes: {error}"));
         let outlined = tally.outline(shared_head_traces_recorded, || {
-            certify_shared_head_family::<crate::programs::graph::sizing::SizingOutline>(backend, &load, &geometry, classes.iter().copied())
-                .map(|(storage, outlines)| (storage, class_terms(outlines.values())))
+            certify_shared_head_family::<crate::programs::graph::sizing::SizingOutline>(
+                backend,
+                &load,
+                &geometry,
+                classes.iter().copied(),
+            )
+            .map(|(storage, outlines)| (storage, class_terms(outlines.values())))
         });
-        let laid = certify_shared_head_family::<seismic::NativeGraphLayout>(backend, &load, &geometry, classes.iter().copied())
-            .map(|(storage, layouts)| (storage, class_terms(layouts.values())));
+        let laid = certify_shared_head_family::<seismic::NativeGraphLayout>(
+            backend,
+            &load,
+            &geometry,
+            classes.iter().copied(),
+        )
+        .map(|(storage, layouts)| (storage, class_terms(layouts.values())));
         rows += 1;
         match (outlined, laid) {
             (Ok(outlined), Ok(laid)) if outlined == laid => {}
-            (outlined, laid) => failures.push(format!("{line}: outlined {outlined:?}, laid out {laid:?}")),
+            (outlined, laid) => {
+                failures.push(format!("{line}: outlined {outlined:?}, laid out {laid:?}"))
+            }
         }
     }
     tally.report(rows, shared_head_traces_recorded());
     assert!(rows > 0);
-    assert!(failures.is_empty(), "{} of {rows} rows differ:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {rows} rows differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]

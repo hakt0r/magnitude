@@ -2,6 +2,7 @@
 
 pub(crate) mod graph;
 pub(crate) mod invocation_demand;
+pub(crate) mod native_audio;
 pub(crate) mod native_constants;
 pub(crate) mod native_draft;
 pub(crate) mod native_draft_rnn;
@@ -15,8 +16,9 @@ pub(crate) mod native_target_graph;
 pub(crate) mod native_vision;
 mod submission;
 
-pub use graph::GraphError;
 pub use graph::readout::PreparedTargetReadoutGraphs;
+pub use graph::GraphError;
+pub use native_audio::PreparedAudioGraphs;
 pub use native_draft::PreparedDraftGraphs;
 pub use native_drafter::PreparedDrafterGraphs;
 pub use native_head::PreparedHeadGraphs;
@@ -32,10 +34,10 @@ pub use submission::{
 };
 
 use crate::{
-    GraphOutputTensor, HeadLaunchCore, ImportLaunchCore, InvariantError,
-    ResidentWeightSlot, StateLaunchCore, SubmitError, TargetLaunchCore, ValidatedHeadLaunch,
-    ValidatedImportLaunch, ValidatedStateLaunch, ValidatedTargetLaunch, ValidatedVisionLaunch,
-    VisionLaunchCore,
+    AudioLaunchCore, GraphOutputTensor, HeadLaunchCore, ImportLaunchCore, InvariantError,
+    ResidentWeightSlot, StateLaunchCore, SubmitError, TargetLaunchCore, ValidatedAudioLaunch,
+    ValidatedHeadLaunch, ValidatedImportLaunch, ValidatedStateLaunch, ValidatedTargetLaunch,
+    ValidatedVisionLaunch, VisionLaunchCore,
 };
 
 /// Submit one ready native graph run and wait for its outcome. Programs
@@ -97,24 +99,32 @@ impl FrontOutput {
     /// The chain's guesses, read once the launch completed: per entry row
     /// of its class, the guess its row holds, none of kind 0.
     pub fn read_guesses(&self) -> Result<Vec<Option<crate::Guess>>, SubmitError> {
-        let invalid = |detail: String| SubmitError::Invariant(InvariantError { context: "front guesses", detail });
-        let bytes = self
-            .guesses
-            .tensor()
-            .read_to_host()
-            .map_err(|error| SubmitError::Device(crate::DeviceError::Transfer(error.to_string())))?;
+        let invalid = |detail: String| {
+            SubmitError::Invariant(InvariantError {
+                context: "front guesses",
+                detail,
+            })
+        };
+        let bytes = self.guesses.tensor().read_to_host().map_err(|error| {
+            SubmitError::Device(crate::DeviceError::Transfer(error.to_string()))
+        })?;
         if !bytes.len().is_multiple_of(8) {
             return Err(invalid("guess byte count is not a row multiple".into()));
         }
         bytes
             .chunks_exact(8)
             .map(|row| {
-                let word = |at: usize| i32::from_le_bytes(row[at..at + 4].try_into().expect("four bytes"));
+                let word =
+                    |at: usize| i32::from_le_bytes(row[at..at + 4].try_into().expect("four bytes"));
                 crate::GuessKind::of_word(word(4))
                     .map(|kind| {
-                        let token = u32::try_from(word(0))
-                            .map_err(|_| invalid(format!("guessed token {} is negative", word(0))))?;
-                        Ok(crate::Guess { token: crate::TokenId(token), kind })
+                        let token = u32::try_from(word(0)).map_err(|_| {
+                            invalid(format!("guessed token {} is negative", word(0)))
+                        })?;
+                        Ok(crate::Guess {
+                            token: crate::TokenId(token),
+                            kind,
+                        })
                     })
                     .transpose()
             })
@@ -168,6 +178,7 @@ impl HeadOutput {
     }
 }
 pub type CompletedVisionWork = CompletedWork<VisionLaunchCore, GraphOutputTensor>;
+pub type CompletedAudioWork = CompletedWork<AudioLaunchCore, GraphOutputTensor>;
 pub type CompletedStateWork = CompletedWork<StateLaunchCore, ()>;
 pub type CompletedImportWork = CompletedWork<ImportLaunchCore, ResidentWeightSlot>;
 
@@ -240,7 +251,6 @@ impl<T> Chain<T> {
             rest: self.rest.iter_mut().collect(),
         }
     }
-
 }
 
 impl<T> Chain<T> {
@@ -268,7 +278,6 @@ impl<T> Chain<T> {
         };
         (owner, Ok(paired))
     }
-
 }
 
 /// A chain of one scope (`Chain::scoped`, its lifetime `'b`, which no other
@@ -281,7 +290,10 @@ pub struct Branded<'b, T> {
 
 impl<'b, T> Branded<'b, T> {
     fn lent(chain: Chain<T>) -> Self {
-        Self { chain, brand: std::marker::PhantomData }
+        Self {
+            chain,
+            brand: std::marker::PhantomData,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -297,11 +309,17 @@ impl<'b, T> Branded<'b, T> {
     }
 
     pub fn map<U>(self, f: impl FnMut(T) -> U) -> Branded<'b, U> {
-        Branded { chain: self.chain.map(f), brand: self.brand }
+        Branded {
+            chain: self.chain.map(f),
+            brand: self.brand,
+        }
     }
 
     pub fn try_map<U, E>(self, f: impl FnMut(T) -> Result<U, E>) -> Result<Branded<'b, U>, E> {
-        Ok(Branded { chain: self.chain.try_map(f)?, brand: self.brand })
+        Ok(Branded {
+            chain: self.chain.try_map(f)?,
+            brand: self.brand,
+        })
     }
 
     /// The items, out of the scope's chains.
@@ -314,7 +332,16 @@ impl<'b, A, B> Branded<'b, (A, B)> {
     /// The scope's chain of each pair's first and its chain of each second.
     pub fn unzip(self) -> (Branded<'b, A>, Branded<'b, B>) {
         let (a, b) = self.chain.unzip();
-        (Branded { chain: a, brand: self.brand }, Branded { chain: b, brand: self.brand })
+        (
+            Branded {
+                chain: a,
+                brand: self.brand,
+            },
+            Branded {
+                chain: b,
+                brand: self.brand,
+            },
+        )
     }
 }
 
@@ -393,6 +420,15 @@ pub trait VisionProgram {
     ) -> Result<Self::Submission, (SubmitError, ValidatedVisionLaunch)>;
 }
 
+pub trait AudioProgram {
+    type Submission: ProgramSubmission<CompletedWork = CompletedAudioWork>;
+
+    fn submit(
+        &mut self,
+        launch: ValidatedAudioLaunch,
+    ) -> Result<Self::Submission, (SubmitError, ValidatedAudioLaunch)>;
+}
+
 pub trait StateProgram {
     type Submission: ProgramSubmission<CompletedWork = CompletedStateWork>;
 
@@ -423,7 +459,9 @@ mod scoped_lifetime_tests {
     fn scoped_work_retires_before_chain_items_on_unwind() {
         struct Owner<'a>(&'a RefCell<Vec<&'static str>>, &'static str);
         impl Drop for Owner<'_> {
-            fn drop(&mut self) { self.0.borrow_mut().push(self.1); }
+            fn drop(&mut self) {
+                self.0.borrow_mut().push(self.1);
+            }
         }
         let order = RefCell::new(Vec::new());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

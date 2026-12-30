@@ -13,14 +13,15 @@ use magnitude_engine::options::{
 };
 use magnitude_executor::platform::{DeviceRequest, ReleaseRate};
 use magnitude_executor::{
-    ChainEntry, Demand, DomainError, DraftForm, ExecutionPath, ExecutorDomain, FeatureReader, FeatureRows, FeatureSpan, FrontGrant,
-    FrontPass, HeadPhase, NumericalProfile, Operation, Outcome, PhysicalDecision, Priming, ProgramFamily, RequestId,
-    ReservedResources, ResumeState, Sampling, SelectSpec, Selected, Shaping, StateBindings, TokenId, TuningSettings, WorkKind,
+    ChainEntry, Demand, DomainError, DraftForm, ExecutionPath, ExecutorDomain, FeatureReader,
+    FeatureRows, FeatureSpan, FrontGrant, FrontPass, HeadPhase, NumericalProfile, Operation,
+    Outcome, PhysicalDecision, Priming, ProgramFamily, RequestId, ReservedResources, ResumeState,
+    Sampling, SelectSpec, Selected, Shaping, StateBindings, TokenId, TuningSettings, WorkKind,
 };
 use magnitude_family_contracts::PreparedModelInput;
 use magnitude_generation::{RoundState, drafted_chain};
-use magnitude_scheduler::owner::{BetweenFlights, MemoryHost, between_flights, relieve};
 use magnitude_scheduler::ServiceLimits;
+use magnitude_scheduler::owner::{BetweenFlights, MemoryHost, between_flights, relieve};
 use magnitude_state::KvCodec;
 use seismic::{SubmissionTrace, TracedSubmission, host_seconds};
 use std::cell::Cell;
@@ -99,7 +100,11 @@ pub fn configuration(
     };
     // The machine's figures live in the kernel cache, keyed by its host.
     let topology = match &options.cache_dir {
-        Some(_) => Some(seismic::Devices::discover(&[]).map_err(|error| error.to_string())?.topology()),
+        Some(_) => Some(
+            seismic::Devices::discover(&[])
+                .map_err(|error| error.to_string())?
+                .topology(),
+        ),
         None => None,
     };
     let release = ReleaseRate::of_machine(options.cache_dir.as_deref().zip(topology.as_deref()));
@@ -108,6 +113,7 @@ pub fn configuration(
             target_shards: artifacts.target_shards(),
             projector: ProjectorSelection::Disabled,
             draft,
+            audio: None,
         },
         model: ModelPolicy {
             draft_policy: None,
@@ -171,12 +177,25 @@ fn selected_machine(
     artifacts: &Artifacts,
     resolved: &magnitude_engine::composition::ResolvedEngineConfiguration,
     root: &std::path::Path,
-) -> Result<(Vec<PathBuf>, seismic::Devices, magnitude_executor::platform::SelectedDevice), String> {
+) -> Result<
+    (
+        Vec<PathBuf>,
+        seismic::Devices,
+        magnitude_executor::platform::SelectedDevice,
+    ),
+    String,
+> {
     let manifest = &resolved.manifest;
     let paths = served_paths(artifacts)?;
     let catalog = seismic::Devices::discover(&paths).map_err(|error| error.to_string())?;
-    let selected = magnitude_executor::platform::select_recorded(&catalog, manifest.path, manifest.device, &manifest.release, Some(root))
-        .map_err(|error| error.to_string())?;
+    let selected = magnitude_executor::platform::select_recorded(
+        &catalog,
+        manifest.path,
+        manifest.device,
+        &manifest.release,
+        Some(root),
+    )
+    .map_err(|error| error.to_string())?;
     Ok((paths, catalog, selected))
 }
 
@@ -188,7 +207,11 @@ fn selected_machine(
 /// kept in the process's program store (`seismic::ProgramStore::user`).
 pub fn probe(artifacts: &Artifacts, options: &EngineOptions, load: &Load) -> Result<(), String> {
     let resolved = configuration(artifacts, options, load)?;
-    let root = resolved.manifest.kernel_cache.as_ref().ok_or("probing needs a kernel cache (--cache-dir)")?;
+    let root = resolved
+        .manifest
+        .kernel_cache
+        .as_ref()
+        .ok_or("probing needs a kernel cache (--cache-dir)")?;
     let (paths, _, selected) = selected_machine(artifacts, &resolved, root)?;
     let run = magnitude_engine::worker::measure::probe_machine(
         &paths,
@@ -196,7 +219,12 @@ pub fn probe(artifacts: &Artifacts, options: &EngineOptions, load: &Load) -> Res
         std::time::Duration::from_secs_f64(magnitude_executor::assessment::MEASUREMENT_SECONDS),
     )?;
     for kept in &run.kept {
-        eprintln!("magnitude-harness: probe {}: {}\n{}", kept.probe, kept.result.line(), kept.report);
+        eprintln!(
+            "magnitude-harness: probe {}: {}\n{}",
+            kept.probe,
+            kept.result.line(),
+            kept.report
+        );
     }
     for failure in &run.failures {
         eprintln!("magnitude-harness: {failure}");
@@ -291,8 +319,13 @@ impl<F: ProgramFamily> MemoryHost for Unrequested<'_, F> {
         std::collections::BTreeSet::new()
     }
 
-    fn preempt(&mut self, sequences: &[RequestId]) -> Result<(), magnitude_scheduler::publication::RequestError> {
-        panic!("invariant violated: a relief names the harness's sequences {sequences:?}, none of which is evictable")
+    fn preempt(
+        &mut self,
+        sequences: &[RequestId],
+    ) -> Result<(), magnitude_scheduler::publication::RequestError> {
+        panic!(
+            "invariant violated: a relief names the harness's sequences {sequences:?}, none of which is evictable"
+        )
     }
 }
 
@@ -306,7 +339,11 @@ fn between_steps<F: ProgramFamily>(
     bindings: &mut StateBindings,
     now: u64,
 ) -> Result<(), String> {
-    let mut host = Unrequested { domain, memory, now };
+    let mut host = Unrequested {
+        domain,
+        memory,
+        now,
+    };
     match between_flights(&mut host, Some(bindings)).map_err(|error| error.to_string())? {
         true => Err("the memory guarantee could not be kept: the model would unload".into()),
         false => Ok(()),
@@ -322,12 +359,19 @@ fn with_relief<F: ProgramFamily, T>(
     memory: &mut BetweenFlights,
     bindings: &mut StateBindings,
     now: impl Fn() -> Result<u64, String>,
-    mut attempt: impl FnMut(&mut magnitude_executor::ExecutorDomain<F>, &mut StateBindings) -> Result<T, DomainError>,
+    mut attempt: impl FnMut(
+        &mut magnitude_executor::ExecutorDomain<F>,
+        &mut StateBindings,
+    ) -> Result<T, DomainError>,
 ) -> Result<T, String> {
     loop {
         let first = attempt(domain, bindings);
         let at = now()?;
-        let mut host = Unrequested { domain, memory, now: at };
+        let mut host = Unrequested {
+            domain,
+            memory,
+            now: at,
+        };
         let relieved = relieve(&mut host, bindings, first, false, |host, bindings| {
             Ok(attempt(host.domain(), bindings))
         })
@@ -361,7 +405,9 @@ fn open_request_state<F: ProgramFamily>(
         let unchained = domain
             .unchained(bindings)
             .expect("no chain is under way between the harness's steps");
-        domain.open_state(unchained, request, from, rows).map(|_| ())
+        domain
+            .open_state(unchained, request, from, rows)
+            .map(|_| ())
     })
 }
 
@@ -414,17 +460,33 @@ impl Sequence {
     /// behind it from its position, and a verify pass's accepted pairs
     /// enter it after.
     pub fn two_row_round(&self) -> Result<RoundState, String> {
-        let pending = self.selected.ok_or("a two-row decode follows a selection")?;
+        let pending = self
+            .selected
+            .ok_or("a two-row decode follows a selection")?;
         let rows = self.two_row.pass(self.grant);
         let (demand, chain) = match (self.chains, self.grant) {
             (true, FrontGrant::Plain) => (Demand::NONE, None),
             (true, FrontGrant::Verify(_) | FrontGrant::Mixed { .. }) => (Demand::FEATURES, None),
-            (true, FrontGrant::UpTo(_) | FrontGrant::Exactly(_)) => {
-                (Demand::DEVICE_FEATURES, Some(ChainEntry { position: self.position - self.head_skipped }))
-            }
+            (true, FrontGrant::UpTo(_) | FrontGrant::Exactly(_)) => (
+                Demand::DEVICE_FEATURES,
+                Some(ChainEntry {
+                    position: self.position - self.head_skipped,
+                }),
+            ),
             (false, _) => (Demand::NONE, None),
         };
-        RoundState::pass(pending, rows, self.position, &[], None, Sampling::Greedy, Shaping::default(), 0, demand, chain)
+        RoundState::pass(
+            pending,
+            rows,
+            self.position,
+            &[],
+            None,
+            Sampling::Greedy,
+            Shaping::default(),
+            0,
+            demand,
+            chain,
+        )
     }
 }
 
@@ -524,8 +586,12 @@ impl Engine {
 
     /// [`between_steps`] after a step, on the clock from the load's open.
     pub(crate) fn between_steps(&mut self) -> Result<(), String> {
-        let now = u64::try_from(self.opened.elapsed().as_nanos()).map_err(|_| "the run outlasts the clock")?;
-        let bindings = self.bindings.as_mut().expect("no flight holds the state bindings");
+        let now = u64::try_from(self.opened.elapsed().as_nanos())
+            .map_err(|_| "the run outlasts the clock")?;
+        let bindings = self
+            .bindings
+            .as_mut()
+            .expect("no flight holds the state bindings");
         between_steps(&mut self.domain, &mut self.memory, bindings, now)
     }
 
@@ -555,7 +621,10 @@ impl Engine {
     /// its closing chunk selecting, and every pass enters it, as a
     /// generation of the MTP method does there.
     pub fn open_two_row_sequence(&mut self, prompt: &[TokenId]) -> Result<Sequence, String> {
-        let mut sequence = Sequence { chains: self.domain.fronts(), ..self.open_sequence()? };
+        let mut sequence = Sequence {
+            chains: self.domain.fronts(),
+            ..self.open_sequence()?
+        };
         self.run_prompt(&mut sequence, prompt, true)?;
         Ok(sequence)
     }
@@ -584,7 +653,10 @@ impl Engine {
             request,
             from,
             rows,
-            || u64::try_from(opened.elapsed().as_nanos()).map_err(|_| "the run outlasts the clock".into()),
+            || {
+                u64::try_from(opened.elapsed().as_nanos())
+                    .map_err(|_| "the run outlasts the clock".into())
+            },
         ) {
             let _ = self.domain.close(request);
             return Err(error);
@@ -597,7 +669,10 @@ impl Engine {
     /// wait until the tables have taken them: what a step then reads after it
     /// is queued is what no prefetch held.
     pub fn prefetch(&self, sequence: &Sequence, tokens: &[TokenId]) -> Result<(), String> {
-        for prefetched in self.domain.prefetch_prompt(sequence.request, sequence.position, tokens)? {
+        for prefetched in
+            self.domain
+                .prefetch_prompt(sequence.request, sequence.position, tokens)?
+        {
             prefetched.wait();
         }
         Ok(())
@@ -694,14 +769,26 @@ impl Engine {
     /// sequence's ([`Sequence::chains`]) primes the head across its
     /// boundary, and the closing chunk enters its selection right past that
     /// entry, as generation's chunks do.
-    fn prompt_chunk(sequence: &Sequence, position: usize, tokens: Vec<TokenId>, closing: bool) -> Operation {
+    fn prompt_chunk(
+        sequence: &Sequence,
+        position: usize,
+        tokens: Vec<TokenId>,
+        closing: bool,
+    ) -> Operation {
         let demand = match closing {
             true => Demand::SELECT,
             false => Demand::NONE,
         };
         let mut operation = Self::forward_at(sequence, position, WorkKind::Prefill, tokens, demand);
         if sequence.chains {
-            let Operation::Forward { tokens, demand, prime, chain, .. } = &mut operation else {
+            let Operation::Forward {
+                tokens,
+                demand,
+                prime,
+                chain,
+                ..
+            } = &mut operation
+            else {
                 unreachable!("a prompt chunk is a forward");
             };
             let entry = Priming {
@@ -713,7 +800,9 @@ impl Engine {
                 position: position.saturating_sub(1),
                 draft_from: position + tokens.len(),
             };
-            *chain = closing.then(|| ChainEntry { position: entry.position + entry.tokens.len() });
+            *chain = closing.then(|| ChainEntry {
+                position: entry.position + entry.tokens.len(),
+            });
             *demand |= Demand::FEATURES;
             *prime = Some(entry);
         }
@@ -738,13 +827,22 @@ impl Engine {
         }
         let prefill_rows = self.prefill_rows();
         self.domain.plan_prompt(None, true, true, |chunks| {
-            let grouped = InputLayout::new(rest.len(), Vec::new())?
-                .group_chunks(prefill_rows.min(rest.len()), prefill_rows, None, chunks)?;
+            let grouped = InputLayout::new(rest.len(), Vec::new())?.group_chunks(
+                prefill_rows.min(rest.len()),
+                prefill_rows,
+                None,
+                chunks,
+            )?;
             Ok(grouped
                 .into_iter()
                 .map(|chunk| {
                     let closing = select && chunk.end == rest.len();
-                    Self::prompt_chunk(sequence, sequence.position + chunk.start, rest[chunk].to_vec(), closing)
+                    Self::prompt_chunk(
+                        sequence,
+                        sequence.position + chunk.start,
+                        rest[chunk].to_vec(),
+                        closing,
+                    )
                 })
                 .collect())
         })
@@ -773,13 +871,20 @@ impl Engine {
     /// short of memory is relieved through the scheduler's one relief path,
     /// taking cache alone (the run's sequences are never preempted), and
     /// waits at the next boundary for a shrink that relief owes it.
-    pub(crate) fn provision(&mut self, bindings: &mut StateBindings, operations: &[Operation]) -> Result<(), String> {
+    pub(crate) fn provision(
+        &mut self,
+        bindings: &mut StateBindings,
+        operations: &[Operation],
+    ) -> Result<(), String> {
         let opened = self.opened;
         with_relief(
             &mut self.domain,
             &mut self.memory,
             bindings,
-            || u64::try_from(opened.elapsed().as_nanos()).map_err(|_| "the run outlasts the clock".into()),
+            || {
+                u64::try_from(opened.elapsed().as_nanos())
+                    .map_err(|_| "the run outlasts the clock".into())
+            },
             |domain, bindings| domain.provision(bindings, operations, None),
         )
     }
@@ -815,7 +920,10 @@ impl Engine {
             return Err("step outcomes differ from its sequences".into());
         }
         // A flight is interrupted whole, and its states stay resident.
-        if pending.iter().any(|pending| matches!(pending.outcome(), Outcome::Interrupted { .. })) {
+        if pending
+            .iter()
+            .any(|pending| matches!(pending.outcome(), Outcome::Interrupted { .. }))
+        {
             for pending in pending {
                 if !matches!(pending.outcome(), Outcome::Interrupted { .. }) {
                     return Err("a step's flight was interrupted in part".into());
@@ -825,7 +933,11 @@ impl Engine {
             return Ok(None);
         }
         let mut outcomes = Vec::with_capacity(pending.len());
-        for ((pending, sequence), operation) in pending.into_iter().zip(sequences.iter_mut()).zip(&operations) {
+        for ((pending, sequence), operation) in pending
+            .into_iter()
+            .zip(sequences.iter_mut())
+            .zip(&operations)
+        {
             if pending.request() != sequence.request {
                 return Err("step outcome order differs from its sequences".into());
             }
@@ -838,12 +950,18 @@ impl Engine {
             let decision = match (operation, sequence.pass.clone()) {
                 (Operation::Forward { .. }, Some(round)) => {
                     let Outcome::Forward { rows, guesses } = pending.outcome() else {
-                        return Err(format!("a two-row pass completed as {:?}", pending.outcome()));
+                        return Err(format!(
+                            "a two-row pass completed as {:?}",
+                            pending.outcome()
+                        ));
                     };
                     let samples = round.forward().samples(rows)?;
                     let verifies = sequence.chains && round.forward().chain.is_none();
                     let acceptance = round.reconcile(&samples, &Default::default())?;
-                    let next = *acceptance.emitted.last().expect("a pass emits its exact row's token");
+                    let next = *acceptance
+                        .emitted
+                        .last()
+                        .expect("a pass emits its exact row's token");
                     if verifies {
                         // Each committed row's feature selected the token
                         // after it: the next accepted input, or the pass's
@@ -853,9 +971,10 @@ impl Engine {
                             .iter()
                             .find_map(|row| row.features.clone())
                             .ok_or("a verify pass publishes its rows' features")?;
-                        let features = self
-                            .domain
-                            .read(&FeatureSpan::new(features, 0, committed).map_err(|error| error.to_string())?)?;
+                        let features = self.domain.read(
+                            &FeatureSpan::new(features, 0, committed)
+                                .map_err(|error| error.to_string())?,
+                        )?;
                         let mut tokens = acceptance.inputs[1..committed].to_vec();
                         tokens.push(next);
                         sequence.trailing = Some(Trailing { tokens, features });
@@ -866,13 +985,13 @@ impl Engine {
                 }
                 _ => {
                     if let Outcome::Forward { rows, guesses } = pending.outcome() {
-                        sequence.selected = rows
-                            .last()
-                            .and_then(|row| row.selected)
-                            .and_then(|selected| match selected {
-                                Selected::Token(token) => Some(token),
-                                _ => None,
-                            });
+                        sequence.selected =
+                            rows.last()
+                                .and_then(|row| row.selected)
+                                .and_then(|selected| match selected {
+                                    Selected::Token(token) => Some(token),
+                                    _ => None,
+                                });
                         sequence.two_row.guessed(guesses.clone());
                     }
                     PhysicalDecision::rows(pending.rows())
@@ -917,9 +1036,17 @@ impl Engine {
     /// behind: the next call first enters its accepted pairs in a head
     /// transaction drafting that pass's chain, as generation's next round
     /// does.
-    pub fn two_row_step(&mut self, sequence: &mut Sequence, trace: Option<&SubmissionTrace>) -> Result<Step, String> {
+    pub fn two_row_step(
+        &mut self,
+        sequence: &mut Sequence,
+        trace: Option<&SubmissionTrace>,
+    ) -> Result<Step, String> {
         let request = [sequence.request];
-        sequence.grant = match self.domain.front_pass(&request, &request).map_err(|error| error.to_string())? {
+        sequence.grant = match self
+            .domain
+            .front_pass(&request, &request)
+            .map_err(|error| error.to_string())?
+        {
             // A claim's requests are exactly the launch's.
             FrontPass::Claim(claim) => {
                 if claim.values().all(|&d| d == 0) {
@@ -928,7 +1055,9 @@ impl Engine {
                     FrontGrant::Exactly(claim[&sequence.request])
                 }
             }
-            FrontPass::Built { form, depths } => form.grant(depths.get(&sequence.request).copied().unwrap_or(0)),
+            FrontPass::Built { form, depths } => {
+                form.grant(depths.get(&sequence.request).copied().unwrap_or(0))
+            }
         };
         if let Some(Trailing { tokens, features }) = sequence.trailing.take() {
             if sequence.grant == FrontGrant::Plain {
@@ -944,7 +1073,9 @@ impl Engine {
                     tokens,
                     conditioning: magnitude_executor::HeadFeatures::Host(features),
                     position: sequence.position - sequence.head_skipped - entered,
-                    proposals: (0..drafts).map(|proposal| Self::greedy(sequence.position + proposal)).collect(),
+                    proposals: (0..drafts)
+                        .map(|proposal| Self::greedy(sequence.position + proposal))
+                        .collect(),
                     form: DraftForm::Chained,
                 };
                 let Outcome::Head { proposals, .. } = self.head(operation, entered)? else {
@@ -954,7 +1085,11 @@ impl Engine {
             }
         }
         let round = sequence.two_row_round()?;
-        let operation = round.forward().clone().into_operation(sequence.request, sequence.position, None)?;
+        let operation =
+            round
+                .forward()
+                .clone()
+                .into_operation(sequence.request, sequence.position, None)?;
         sequence.pass = Some(round);
         let step = self.step(vec![operation], &mut [&mut *sequence], trace);
         sequence.pass = None;
@@ -966,7 +1101,11 @@ impl Engine {
 
     /// Submit one head operation and reconcile `accepted` of its entry
     /// rows, as the scheduler reconciles a head transaction; its outcome.
-    pub(crate) fn head(&mut self, operation: Operation, accepted: usize) -> Result<Outcome, String> {
+    pub(crate) fn head(
+        &mut self,
+        operation: Operation,
+        accepted: usize,
+    ) -> Result<Outcome, String> {
         let operations = [operation];
         let mut bindings = self.bindings();
         self.provision(&mut bindings, &operations)?;
@@ -987,7 +1126,9 @@ impl Engine {
         let mut outcome = None;
         for pending in pending {
             outcome = Some(pending.outcome().clone());
-            self.domain.reconcile(pending, PhysicalDecision::rows(accepted)).map_err(text)?;
+            self.domain
+                .reconcile(pending, PhysicalDecision::rows(accepted))
+                .map_err(text)?;
         }
         self.between_steps()?;
         outcome.ok_or_else(|| "a head operation returned no outcome".into())
@@ -1002,18 +1143,27 @@ impl Engine {
         tokens: &[TokenId],
         select: bool,
     ) -> Result<(), String> {
-        assert!(!sequence.chains, "invariant violated: a chaining sequence prefills only the prompt it opens with");
+        assert!(
+            !sequence.chains,
+            "invariant violated: a chaining sequence prefills only the prompt it opens with"
+        );
         self.run_prompt(sequence, tokens, select)
     }
 
     /// [`Self::prefill`], of any sequence.
-    fn run_prompt(&mut self, sequence: &mut Sequence, tokens: &[TokenId], select: bool) -> Result<(), String> {
+    fn run_prompt(
+        &mut self,
+        sequence: &mut Sequence,
+        tokens: &[TokenId],
+        select: bool,
+    ) -> Result<(), String> {
         let prefill_rows = self.prefill_rows();
         let chunks = tokens.chunks(prefill_rows).collect::<Vec<_>>();
         for (index, chunk) in chunks.iter().enumerate() {
             let closing = select && index + 1 == chunks.len();
             self.plan_prompt(sequence, &tokens[index * prefill_rows..], select)?;
-            let operation = Self::prompt_chunk(sequence, sequence.position, chunk.to_vec(), closing);
+            let operation =
+                Self::prompt_chunk(sequence, sequence.position, chunk.to_vec(), closing);
             self.step(vec![operation], &mut [&mut *sequence], None)?;
         }
         Ok(())
@@ -1046,11 +1196,13 @@ pub fn expert_ranges(
 
 /// The pages of `ranges` the file cache holds, and all their pages.
 pub fn cached_pages(ranges: &[FileRange]) -> Result<(u64, u64), String> {
-    ranges.iter().try_fold((0, 0), |(cached, pages), (path, offset, bytes)| {
-        let (held, all) = seismic_io::cached_pages(path, *offset, *bytes)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok((cached + held, pages + all))
-    })
+    ranges
+        .iter()
+        .try_fold((0, 0), |(cached, pages), (path, offset, bytes)| {
+            let (held, all) = seismic_io::cached_pages(path, *offset, *bytes)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            Ok((cached + held, pages + all))
+        })
 }
 
 pub fn tokens(ids: &[u32]) -> Vec<TokenId> {
@@ -1060,7 +1212,9 @@ pub fn tokens(ids: &[u32]) -> Vec<TokenId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use magnitude_executor::fixtures::{bank_backends, banked, count_decode, host_tier, measure_load, misses_at};
+    use magnitude_executor::fixtures::{
+        bank_backends, banked, count_decode, host_tier, measure_load, misses_at,
+    };
 
     /// A capped load on a discrete-shaped device, its bank whole on the
     /// device and a host tier beside it, grows that tier across the
@@ -1079,18 +1233,33 @@ mod tests {
             count_decode(&mut domain, decode);
             measure_load(&mut domain, &mut bindings);
             let host_slots = |domain: &magnitude_executor::ExecutorDomain<_>| {
-                domain.expert_residency().unwrap().unwrap().host.unwrap().slots
+                domain
+                    .expert_residency()
+                    .unwrap()
+                    .unwrap()
+                    .host
+                    .unwrap()
+                    .slots
             };
             let mut memory = BetweenFlights::new();
             // A boundary every 200 ms of the service clock, past the memory
             // observation interval, for 12 s.
             let slots = std::iter::once(host_slots(&domain))
                 .chain((0..60u64).map(|boundary| {
-                    between_steps(&mut domain, &mut memory, &mut bindings, boundary * 200_000_000).unwrap();
+                    between_steps(
+                        &mut domain,
+                        &mut memory,
+                        &mut bindings,
+                        boundary * 200_000_000,
+                    )
+                    .unwrap();
                     host_slots(&domain)
                 }))
                 .collect::<Vec<_>>();
-            assert_eq!(slots[1], 4, "the first boundary grows to every expert: {slots:?}");
+            assert_eq!(
+                slots[1], 4,
+                "the first boundary grows to every expert: {slots:?}"
+            );
             assert_eq!(slots.last(), Some(&4), "grown to every expert: {slots:?}");
             let grown = slots.windows(2).filter(|pair| pair[1] != pair[0]).count();
             assert_eq!(grown, 1, "one step: {slots:?}");
@@ -1109,27 +1278,56 @@ mod tests {
             // Open a first sequence so the pre-reserved request slot is held
             // and the second sequence must draw from free room or cache.
             let first = RequestId(1);
-            domain.install_input(first, PreparedModelInput::continuation_only()).unwrap();
+            domain
+                .install_input(first, PreparedModelInput::continuation_only())
+                .unwrap();
             let mut memory = BetweenFlights::new();
-            open_request_state(&mut domain, &mut memory, &mut bindings, first, None, 0, || Ok(0)).unwrap();
+            open_request_state(
+                &mut domain,
+                &mut memory,
+                &mut bindings,
+                first,
+                None,
+                0,
+                || Ok(0),
+            )
+            .unwrap();
 
             // Claim all non-bank room so only the 3 reclaimable bank slots
             // above the 1-slot floor remain.
             let _held = take_non_bank_room(&domain);
-            assert_eq!(domain.expert_bank_slots(), Some(4), "{backend:?}: bank still at 4 slots before open");
+            assert_eq!(
+                domain.expert_bank_slots(),
+                Some(4),
+                "{backend:?}: bank still at 4 slots before open"
+            );
 
             // A direct `open_state` fails with `Capacity` because `Ledger::reserve`
             // does not reclaim valued `CacheKind::Bank` cache.
             let second = RequestId(2);
-            domain.install_input(second, PreparedModelInput::continuation_only()).unwrap();
+            domain
+                .install_input(second, PreparedModelInput::continuation_only())
+                .unwrap();
             let unchained = domain.unchained(&mut bindings).unwrap();
             assert!(
-                matches!(domain.open_state(unchained, second, None, 0), Err(DomainError::Capacity(_))),
+                matches!(
+                    domain.open_state(unchained, second, None, 0),
+                    Err(DomainError::Capacity(_))
+                ),
                 "{backend:?}: direct open_state fails with Capacity when only bank cache can cover it"
             );
 
             // Opening through `open_request_state` relieves the bank and succeeds.
-            open_request_state(&mut domain, &mut memory, &mut bindings, second, None, 0, || Ok(0)).unwrap();
+            open_request_state(
+                &mut domain,
+                &mut memory,
+                &mut bindings,
+                second,
+                None,
+                0,
+                || Ok(0),
+            )
+            .unwrap();
             assert!(
                 domain.expert_bank_slots().unwrap() < 4,
                 "{backend:?}: bank shrank to relieve the opening reservation"
@@ -1147,16 +1345,40 @@ mod tests {
         for backend in bank_backends() {
             let (mut domain, mut bindings) = banked(backend, 1, 1);
             let first = RequestId(1);
-            domain.install_input(first, PreparedModelInput::continuation_only()).unwrap();
+            domain
+                .install_input(first, PreparedModelInput::continuation_only())
+                .unwrap();
             let mut memory = BetweenFlights::new();
-            open_request_state(&mut domain, &mut memory, &mut bindings, first, None, 0, || Ok(0)).unwrap();
+            open_request_state(
+                &mut domain,
+                &mut memory,
+                &mut bindings,
+                first,
+                None,
+                0,
+                || Ok(0),
+            )
+            .unwrap();
 
             let _taken = magnitude_executor::fixtures::take_all_cache(&domain);
             let second = RequestId(2);
-            domain.install_input(second, PreparedModelInput::continuation_only()).unwrap();
-            let error = open_request_state(&mut domain, &mut memory, &mut bindings, second, None, 0, || Ok(0))
-                .expect_err("a capacity shortfall with no reclaimable cache fails cleanly");
-            assert!(error.contains("requires"), "{backend:?}: unexpected error: {error}");
+            domain
+                .install_input(second, PreparedModelInput::continuation_only())
+                .unwrap();
+            let error = open_request_state(
+                &mut domain,
+                &mut memory,
+                &mut bindings,
+                second,
+                None,
+                0,
+                || Ok(0),
+            )
+            .expect_err("a capacity shortfall with no reclaimable cache fails cleanly");
+            assert!(
+                error.contains("requires"),
+                "{backend:?}: unexpected error: {error}"
+            );
             domain.close(second).unwrap();
             domain.close(first).unwrap();
         }

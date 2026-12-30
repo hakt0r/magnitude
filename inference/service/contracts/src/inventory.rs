@@ -14,8 +14,7 @@ pub use schema::{
     HardwareInterconnect, HardwareMachineIdentity, HardwareMemoryLimits, HardwarePhysicalDevice,
     HardwarePhysicalDeviceId, HardwareReportedBy, HardwareSnapshot, HardwareStore,
     HardwareStoreMemoryLimit, HardwareTransferPath, HardwareVolume, HardwareVolumeRole,
-    HuggingFaceAccess,
-    HuggingFaceBaseRelation, HuggingFaceCredential, HuggingFaceModelBase,
+    HuggingFaceAccess, HuggingFaceBaseRelation, HuggingFaceCredential, HuggingFaceModelBase,
     HuggingFaceModelSearchRequest, HuggingFaceModelSearchResult, HuggingFaceModelSearchResults,
     HuggingFaceRecommendedVersion, HuggingFaceRepositoryCheck, HuggingFaceRepositoryCheckRequest,
     HuggingFaceRepositoryFile, HuggingFaceRepositoryRequest, HuggingFaceRepositorySnapshot,
@@ -814,6 +813,7 @@ pub enum ComponentRole {
     Weights,
     Shard,
     Projector,
+    Audio,
     Auxiliary,
     Draft,
     Mtp,
@@ -836,6 +836,10 @@ pub struct ModelComponent {
 pub enum ComponentRelationship {
     ProjectorFor {
         projector: PathBuf,
+        model: PathBuf,
+    },
+    AudioFor {
+        audio: PathBuf,
         model: PathBuf,
     },
     DraftFor {
@@ -1059,6 +1063,7 @@ pub struct ModelPreviewComponentSource {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ModelPreviewComponentRole {
     Projector,
+    Audio,
     Draft {
         method: crate::models::SpeculativeMethod,
     },
@@ -1070,6 +1075,7 @@ impl ModelPreviewComponentRole {
     pub fn component_role(&self) -> ComponentRole {
         match self {
             Self::Projector => ComponentRole::Projector,
+            Self::Audio => ComponentRole::Audio,
             Self::Draft { .. } => ComponentRole::Draft,
             Self::Mtp => ComponentRole::Mtp,
         }
@@ -1084,7 +1090,11 @@ impl HuggingFaceRepositoryCheck {
     pub fn is_complete(&self) -> bool {
         match self {
             Self::NotAModel => true,
-            Self::Model { unsupported, recommended, .. } => !unsupported.is_empty() || recommended.is_some(),
+            Self::Model {
+                unsupported,
+                recommended,
+                ..
+            } => !unsupported.is_empty() || recommended.is_some(),
         }
     }
 }

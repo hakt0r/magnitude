@@ -6,6 +6,7 @@
 //! assessment reports it `Incompatible` rather than failing on a device.
 
 pub(crate) mod attention;
+pub(crate) mod audio;
 pub(crate) mod block;
 pub(crate) mod block_attn_res;
 pub(crate) mod dense_ffn;

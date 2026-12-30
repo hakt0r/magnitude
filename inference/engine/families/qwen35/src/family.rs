@@ -1,6 +1,6 @@
 //! Qwen 3.5 (dense and routed) as a registered model family.
 
-use crate::{FAMILY_IDS, inspect_components};
+use crate::{FAMILY_IDS, inspect_components_with};
 use magnitude_artifacts::{PackageIdentity, gguf::Directory};
 use magnitude_family_contracts::{
     FamilyError, FamilyInputAdapter, MarkerTokens, ModelDefinition, ModelFamily,
@@ -29,7 +29,17 @@ impl ModelFamily for Qwen35Family {
         projector: Option<&Directory>,
         identity: PackageIdentity,
     ) -> Result<ModelDefinition, FamilyError> {
-        inspect_components(target, projector, identity)
+        inspect_components_with(target, projector, None, identity)
+    }
+
+    fn inspect_with_audio(
+        &self,
+        target: &Directory,
+        projector: Option<&Directory>,
+        audio: Option<&Directory>,
+        identity: PackageIdentity,
+    ) -> Result<ModelDefinition, FamilyError> {
+        inspect_components_with(target, projector, audio, identity)
     }
 
     fn input_adapter(
@@ -37,12 +47,14 @@ impl ModelFamily for Qwen35Family {
         definition: &ModelDefinition,
         markers: &dyn MarkerTokens,
     ) -> Result<FamilyInputAdapter, FamilyError> {
-        if definition.vision.as_deref().is_some_and(|v| {
-            matches!(
-                v.preprocessing.resize,
-                magnitude_family_contracts::VisionResize::Slices { .. }
-            )
-        }) {
+        if definition.audio.is_some()
+            || definition.vision.as_deref().is_some_and(|v| {
+                matches!(
+                    v.preprocessing.resize,
+                    magnitude_family_contracts::VisionResize::Slices { .. }
+                )
+            })
+        {
             return crate::minicpm::inputs::adapter(definition, markers);
         }
         let image_tokens = definition

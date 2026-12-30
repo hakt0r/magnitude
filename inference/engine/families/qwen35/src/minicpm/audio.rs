@@ -1,15 +1,17 @@
 //! Whisper-medium audio encoder interpretation for MiniCPM-o 5.5.
 
-use crate::{invalid, Error};
+use crate::{Error, invalid};
 use magnitude_artifacts::{
+    AudioProcessor, AudioWindow,
     gguf::{Directory, Elements, Value},
-    AudioWindow,
+    media::{DType, PreparedMedia, PreparedTensor},
 };
-use magnitude_family_common::{array_elements, Metadata, Tensors};
+use magnitude_family_common::{Metadata, Tensors, array_elements};
 use magnitude_family_contracts::{
-    ActivationDType, AudioActivation, AudioAttention, AudioAttentionScale, AudioBlock, AudioConv1d,
-    AudioDescription, AudioFeedForward, AudioLinear, AudioNorm, AudioPool, AudioPositions,
-    AudioPreprocessing, AudioStem, AudioStreaming, AudioTail,
+    ActivationDType, AudioActivation, AudioAttention, AudioAttentionScale, AudioBlock,
+    AudioContextMeta, AudioConv1d, AudioDescription, AudioFeedForward, AudioLinear, AudioNorm,
+    AudioPool, AudioPositions, AudioPreprocessing, AudioStem, AudioStreaming, AudioTail,
+    InputPreparationError, ModelDefinition, PreparedAudioInput, audio_clip_identity,
 };
 
 const WHISPER_ARCHITECTURE: &str = "whisper";
@@ -30,6 +32,57 @@ const KNOWN_METADATA: &[&str] = &[
     "n_fft",
     "filters",
 ];
+
+/// Turn one host-prepared audio clip (mel columns and its valid frame count)
+/// into the encoder input and the content identity its span carries.
+pub fn prepared_audio_input(
+    definition: &ModelDefinition,
+    media: &PreparedMedia,
+) -> Result<(String, PreparedAudioInput), InputPreparationError> {
+    let audio = definition
+        .audio
+        .as_ref()
+        .ok_or(InputPreparationError::UnsupportedMedia)?;
+    let config = audio
+        .audio_processor_config()
+        .map_err(|_| InputPreparationError::AudioGeometry)?;
+    let processor =
+        AudioProcessor::new(config).map_err(|_| InputPreparationError::AudioGeometry)?;
+    if media.processor() != processor.identity() || media.tensors().len() != 2 {
+        return Err(InputPreparationError::UnsupportedMedia);
+    }
+    let mel = tensor(media, "mel")?.clone();
+    let valid = tensor(media, "valid_frames")?;
+    let valid_frames = valid_frames(valid)?;
+    let streaming =
+        AudioContextMeta::new(0, 0, None).map_err(|_| InputPreparationError::AudioGeometry)?;
+    let input =
+        PreparedAudioInput::new(definition, mel.clone(), valid_frames, 0, streaming.clone())?;
+    let identity = audio_clip_identity(processor.identity(), &mel, valid_frames, 0, &streaming);
+    Ok((identity, input))
+}
+
+fn tensor<'a>(
+    media: &'a PreparedMedia,
+    name: &str,
+) -> Result<&'a PreparedTensor, InputPreparationError> {
+    media
+        .tensors()
+        .iter()
+        .find(|tensor| tensor.name() == name)
+        .ok_or(InputPreparationError::AudioGeometry)
+}
+
+fn valid_frames(tensor: &PreparedTensor) -> Result<usize, InputPreparationError> {
+    if tensor.dtype() != DType::I64 || tensor.shape() != [1] || tensor.data().len() != 8 {
+        return Err(InputPreparationError::AudioGeometry);
+    }
+    let bytes: [u8; 8] = tensor
+        .data()
+        .try_into()
+        .map_err(|_| InputPreparationError::AudioGeometry)?;
+    usize::try_from(i64::from_le_bytes(bytes)).map_err(|_| InputPreparationError::AudioGeometry)
+}
 
 /// Interpret a MiniCPM-o Whisper audio encoder GGUF.
 pub fn describe_audio(directory: &Directory) -> Result<Box<AudioDescription>, Error> {
@@ -163,7 +216,7 @@ pub fn describe_audio(directory: &Directory) -> Result<Box<AudioDescription>, Er
         _ => {
             return Err(invalid(
                 "audio projector input width differs from the encoder width",
-            ))
+            ));
         }
     };
     let linear1 = linear(

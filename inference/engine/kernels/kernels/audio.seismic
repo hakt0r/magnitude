@@ -1,0 +1,123 @@
+# Whisper audio encoder operators. The projector is a composition of the
+# vision tower's row norm, linear projection, full attention and pooling
+# entries (`vision.seismic`) with the two audio-specific entries below: the
+# strided 1-D convolution stem and the absolute position-table addition.
+#
+# The mel input is time-major `[T, C]` F32 so the convolution reads one
+# contiguous time slice per frame; its output is the residual stream
+# `[M, H]` F32. Weights are bound in their GGUF storage order: a dense
+# `[outputs, inputs, kernel]` convolution and `[outputs, inputs]` linear
+# matrix, as the decoder's projections.
+
+# The strided 1-D convolution stem: M rows of H outputs, each the F32 sum
+# over C channels and K taps of `input[positions[row, tap], channel] *
+# weight[output, channel, tap]` (a negative or out-of-range position is zero
+# padding), plus `bias[output]`, then `vision_activate`'s code `activation`
+# (2 is GELU-erf, as Whisper's conv stem uses). The caller's positions table
+# carries the stride and padding (`positions[row, tap] = row * stride + tap -
+# padding`), so the kernel binds one geometry-independent entry.
+fn audio_conv1d[T, C, H, K, M](input: &tensor[T, C] f32, weight: &tensor[H, C, K] W,
+    bias: &tensor[H] B, positions: &tensor[M, K] i32, activation: i32) -> tensor[M, H] f32
+    where T >= 1 and C >= 1 and H >= 1 and K >= 1 and M >= 1 and operands(W) == 0:
+    let mut value = tensor[M, H] f32
+    parallel for row in 0..M:
+        parallel for output in 0..H:
+            let mut sum = f32(0.0)
+            for channel in 0..C:
+                for tap in 0..K:
+                    let at = positions[row, tap]
+                    if at >= 0 and at < T:
+                        sum = fma(input[at, channel], f32(weight[output, channel, tap]), sum)
+            value[row, output] = sum + f32(bias[output])
+    let mut result = tensor[M, H] f32
+    parallel for row in 0..M:
+        let activated = vision_activate(value[row], activation)
+        parallel for output in 0..H:
+            result[row, output] = activated[output]
+    return result
+
+# Vulkan: one 2-D launch over (output column, row), each thread summing its
+# output's C * K taps in channel-then-tap order.
+native audio_conv1d for vulkan from "vulkan/audio_conv1d.comp":
+    static (C, H, K)
+    where form(W, DECODED) == 1
+    launch audio_conv1d:
+        threadgroups (ceil_div(H, 256), M, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+# CPU: one work item per output channel, all M rows computed with its weight
+# row decoded once into shared memory.
+native audio_conv1d for cpu from "cpu/audio_conv1d.rs":
+    launch audio_conv1d:
+        threadgroups (H, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+        shared_bytes ((C * K + H) * 4)
+
+# Dense projection: `result[row, output]` is the F32 dot of `x[row]` and
+# `weight[output]` plus the optional bias row (`NB <= 1`), then `vision_activate`'s
+# code `activation`, then the optional F32 residual rows (`NR <= 1`), published
+# to `Y`. The caller's weight is stored `[outputs, inputs]` as the GGUF file has
+# it.
+fn audio_linear[M, N, K, NB, NR](x: &tensor[M, K] A, weight: &tensor[N, K] W,
+    bias: &tensor[NB, N] B, residual: &tensor[NR, M, N] f32, activation: i32) -> tensor[M, N] Y
+    where NB >= 0 and NR >= 0 and operands(W) == 0:
+    let mut input_rows = tensor[M, K] A
+    parallel for row in 0..M:
+        parallel for source in 0..K:
+            input_rows[row, source] = x[row, source]
+    let mut value = tensor[M, N] f32
+    parallel for row in 0..M:
+        parallel for output in 0..N:
+            let mut sum = f32(0.0)
+            for source in 0..K:
+                sum = fma(f32(input_rows[row, source]), f32(weight[output, source]), sum)
+            for bias_row in 0..NB:
+                sum = sum + f32(bias[bias_row, output])
+            value[row, output] = sum
+    let mut result = tensor[M, N] Y
+    parallel for row in 0..M:
+        let activated = vision_activate(value[row], activation)
+        parallel for output in 0..N:
+            let mut sum = activated[output]
+            for residual_row in 0..NR:
+                sum = residual[residual_row, row, output] + sum
+            result[row, output] = sum
+    return result
+
+native audio_linear for vulkan from "vulkan/audio_linear.comp":
+    static (N, K, NB, NR)
+    where NB <= 1 and NR <= 1 and form(W, DECODED) == 1
+    launch audio_linear:
+        threadgroups (ceil_div(N, 256), M, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+# CPU: one work item per output column, its weight row decoded once into
+# shared memory and projected against every row.
+native audio_linear for cpu from "cpu/audio_linear.rs":
+    launch audio_linear:
+        threadgroups (N, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+        shared_bytes (2 * K * 4)
+
+# The absolute position addition: row `i` of `result` is `source[i]` plus
+# table row `indices[i]` of the learned `[L, H]` table, all F32.
+fn audio_position[M, H, L](source: &tensor[M, H] f32, table: &tensor[L, H] PE,
+    indices: &tensor[M] i32) -> tensor[M, H] f32:
+    let mut result = tensor[M, H] f32
+    parallel for row in 0..M:
+        let index = indices[row]
+        parallel for column in 0..H:
+            result[row, column] = source[row, column] + f32(table[index, column])
+    return result
+
+native audio_position for vulkan from "vulkan/audio_position.comp":
+    static (H)
+    launch audio_position:
+        threadgroups (ceil_div(H, 256), M, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native audio_position for cpu from "cpu/audio_position.rs":
+    launch audio_position:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+        shared_bytes (2 * H * 4)

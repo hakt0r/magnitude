@@ -5,18 +5,18 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
+use magnitude_artifacts::catalog_headers::ArtifactHeader;
 use magnitude_service_contracts::models::{
     KnownUnsupportedReason, ModelId, ModelPackage, UnsupportedReason,
 };
-use magnitude_artifacts::catalog_headers::ArtifactHeader;
 use magnitude_service_contracts::{
-    ComponentRelationship, ComponentRole, ContentIdentity, HuggingFaceCredential,
-    HuggingFaceModelCatalog,
-    HuggingFaceBaseRelation, HuggingFaceModelBase, HuggingFaceModelSearchRequest,
-    HuggingFaceModelSearchResult, HuggingFaceModelSearchResults, HuggingFaceRepositoryCheck,
-    HuggingFaceRepositoryCheckRequest, HuggingFaceRepositoryFile, HuggingFaceRepositoryRequest, HuggingFaceRepositorySnapshot,
-    Integrity, InventoryEntryId, InventoryError, ModelComponent, ModelLocation, ModelPreviewSource,
-    ModelSource, ResolvedComponent, ResolvedModel,
+    ComponentRelationship, ComponentRole, ContentIdentity, HuggingFaceBaseRelation,
+    HuggingFaceCredential, HuggingFaceModelBase, HuggingFaceModelCatalog,
+    HuggingFaceModelSearchRequest, HuggingFaceModelSearchResult, HuggingFaceModelSearchResults,
+    HuggingFaceRepositoryCheck, HuggingFaceRepositoryCheckRequest, HuggingFaceRepositoryFile,
+    HuggingFaceRepositoryRequest, HuggingFaceRepositorySnapshot, Integrity, InventoryEntryId,
+    InventoryError, ModelComponent, ModelLocation, ModelPreviewSource, ModelSource,
+    ResolvedComponent, ResolvedModel,
 };
 use reqwest::header::{CONTENT_RANGE, ETAG, IF_NONE_MATCH, RANGE};
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,9 @@ use crate::hugging_face::{
 use crate::identity::content_id;
 use crate::inventory::{ManagedModelStore, build_model, now};
 use crate::lineage::CatalogLineage;
-use crate::search_shape::{CatalogFingerprints, HeaderVerdicts, RecommendedVersions, RepositoryModel};
+use crate::search_shape::{
+    CatalogFingerprints, HeaderVerdicts, RecommendedVersions, RepositoryModel,
+};
 
 const MAX_HUB_METADATA_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HUB_SIBLINGS: usize = 100_000;
@@ -110,7 +112,14 @@ impl HuggingFaceDiscovery {
             }
             pairs
                 .append_pair("filter", "gguf")
-                .append_pair("sort", if query.is_empty() { "trendingScore" } else { "downloads" })
+                .append_pair(
+                    "sort",
+                    if query.is_empty() {
+                        "trendingScore"
+                    } else {
+                        "downloads"
+                    },
+                )
                 .append_pair("direction", "-1")
                 .append_pair("limit", &request.limit.to_string());
         }
@@ -135,7 +144,9 @@ impl HuggingFaceDiscovery {
         let search_started = std::time::Instant::now();
         let response = send_hub_get(&self.models.http, token.as_deref(), url.clone()).await?;
         if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(hub_rate_limited(hub_pause(&url).unwrap_or(DEFAULT_RATE_LIMIT_PAUSE)));
+            return Err(hub_rate_limited(
+                hub_pause(&url).unwrap_or(DEFAULT_RATE_LIMIT_PAUSE),
+            ));
         }
         if !response.status().is_success() {
             return Err(InventoryError::Upstream(format!(
@@ -153,11 +164,11 @@ impl HuggingFaceDiscovery {
         for model in metadata {
             // A listing the search itself returned that names no GGUF: nothing in it can be added
             // (the Hub's gguf filter also matches a tag). No listing says nothing.
-            if model
-                .siblings
-                .as_ref()
-                .is_some_and(|siblings| !siblings.iter().any(|sibling| valid_gguf_path(Path::new(&sibling.rfilename))))
-            {
+            if model.siblings.as_ref().is_some_and(|siblings| {
+                !siblings
+                    .iter()
+                    .any(|sibling| valid_gguf_path(Path::new(&sibling.rfilename)))
+            }) {
                 continue;
             }
             let Some(mut result) = model.into_contract() else {
@@ -165,17 +176,22 @@ impl HuggingFaceDiscovery {
             };
             // The Hub describes a repository by one GGUF it picks, sometimes its projector: a
             // projector's architecture is never the model's.
-            result.architecture = result
-                .architecture
-                .filter(|architecture| architecture != magnitude_artifacts::gguf::PROJECTOR_ARCHITECTURE);
+            result.architecture = result.architecture.filter(|architecture| {
+                architecture != magnitude_artifacts::gguf::PROJECTOR_ARCHITECTURE
+            });
             // A repository of drafters alone is told by its files' headers when it is checked,
             // never by its Hub tags: a model built with a prediction head is tagged as a drafter.
-            if !include_catalog && catalog_repositories.contains(&result.repository.to_lowercase()) {
+            if !include_catalog && catalog_repositories.contains(&result.repository.to_lowercase())
+            {
                 continue;
             }
             kept.push(result);
         }
-        tracing::debug!(hub_ms = search_started.elapsed().as_millis(), results = kept.len(), "search hub query");
+        tracing::debug!(
+            hub_ms = search_started.elapsed().as_millis(),
+            results = kept.len(),
+            "search hub query"
+        );
         Ok(HuggingFaceModelSearchResults {
             results: kept,
             next_cursor,
@@ -226,9 +242,11 @@ impl HuggingFaceDiscovery {
                 unsupported = if self.architectures.serves(&read) {
                     refused
                 } else {
-                    vec![UnsupportedReason::Known(KnownUnsupportedReason::Architecture {
-                        architecture: read.clone(),
-                    })]
+                    vec![UnsupportedReason::Known(
+                        KnownUnsupportedReason::Architecture {
+                            architecture: read.clone(),
+                        },
+                    )]
                 };
                 architecture = Some(read);
             }
@@ -251,9 +269,11 @@ impl HuggingFaceDiscovery {
                     .clone()
                     .filter(|listed| !self.architectures.admits_repository(Some(listed)))
                 {
-                    unsupported = vec![UnsupportedReason::Known(KnownUnsupportedReason::Architecture {
-                        architecture: listed,
-                    })];
+                    unsupported = vec![UnsupportedReason::Known(
+                        KnownUnsupportedReason::Architecture {
+                            architecture: listed,
+                        },
+                    )];
                 }
             }
         }
@@ -279,10 +299,12 @@ impl HuggingFaceDiscovery {
             architecture,
             variant_of: unsupported.is_empty().then_some(variant_of).flatten(),
             developer,
-            base: base_repositories.first().map(|repository| HuggingFaceModelBase {
-                repository: repository.clone(),
-                relation: HuggingFaceBaseRelation::Unknown,
-            }),
+            base: base_repositories
+                .first()
+                .map(|repository| HuggingFaceModelBase {
+                    repository: repository.clone(),
+                    relation: HuggingFaceBaseRelation::Unknown,
+                }),
             unsupported,
             recommended,
         }
@@ -318,7 +340,11 @@ fn next_page_cursor(headers: &reqwest::header::HeaderMap) -> Option<String> {
         .find(|link| link.contains("rel=\"next\""))
         .and_then(|link| {
             let target = link.trim().strip_prefix('<')?.split_once('>')?.0;
-            reqwest::Url::parse(target).ok()?.query_pairs().find(|(key, _)| key == "cursor").map(|(_, value)| value.into_owned())
+            reqwest::Url::parse(target)
+                .ok()?
+                .query_pairs()
+                .find(|(key, _)| key == "cursor")
+                .map(|(_, value)| value.into_owned())
         })
 }
 
@@ -364,9 +390,11 @@ impl HuggingFaceModelCatalog for HuggingFaceDiscovery {
             let repository = pasted_repository(&request.query);
             let query = repository.as_deref().unwrap_or(request.query.trim());
             let include_catalog = repository.is_some()
-                || query
-                    .split_once('/')
-                    .is_some_and(|(owner, name)| !name.contains('/') && valid_repository_part(owner) && valid_repository_part(name));
+                || query.split_once('/').is_some_and(|(owner, name)| {
+                    !name.contains('/')
+                        && valid_repository_part(owner)
+                        && valid_repository_part(name)
+                });
             if query.len() > MAX_HUB_SEARCH_QUERY_BYTES
                 || request.limit == 0
                 || request.limit > MAX_HUB_SEARCH_RESULTS
@@ -389,7 +417,9 @@ impl HuggingFaceModelCatalog for HuggingFaceDiscovery {
                     return Ok(result.clone());
                 }
             }
-            let result = self.search_uncached(query, include_catalog, &request).await?;
+            let result = self
+                .search_uncached(query, include_catalog, &request)
+                .await?;
             let mut searches = self.searches.lock().await;
             searches.insert(cache_key, (Instant::now(), result.clone()));
             if searches.len() > MAX_HUB_SEARCH_CACHE_ENTRIES
@@ -414,7 +444,11 @@ impl HuggingFaceModelCatalog for HuggingFaceDiscovery {
                     "a repository check requires a repository and a commit".to_owned(),
                 ));
             }
-            let _turn = self.checks.acquire().await.map_err(|error| InventoryError::Internal(error.to_string()))?;
+            let _turn = self
+                .checks
+                .acquire()
+                .await
+                .map_err(|error| InventoryError::Internal(error.to_string()))?;
             let endpoint = reqwest::Url::parse(self.models.client.endpoint())
                 .map_err(|error| InventoryError::Internal(error.to_string()))?;
             let mut retries = 0;
@@ -423,7 +457,10 @@ impl HuggingFaceModelCatalog for HuggingFaceDiscovery {
                     tokio::time::sleep(pause).await;
                 }
                 let check = self.check_repository(request.clone()).await;
-                if check.is_complete() || retries == RATE_LIMITED_CHECK_RETRIES || hub_pause(&endpoint).is_none() {
+                if check.is_complete()
+                    || retries == RATE_LIMITED_CHECK_RETRIES
+                    || hub_pause(&endpoint).is_none()
+                {
                     return Ok(check);
                 }
                 retries += 1;
@@ -535,6 +572,7 @@ pub struct VirtualPreviewHeaders {
     pub commit: String,
     pub target_shards: Vec<VirtualPreviewHeader>,
     pub projector: Option<VirtualPreviewHeader>,
+    pub audio: Option<VirtualPreviewHeader>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1075,7 +1113,11 @@ impl ManagedModelStore {
             }
             return Ok(group.files.iter().map(|file| file.path.clone()).collect());
         }
-        if partitioned.unstemmed.iter().any(|file| file.path == primary) {
+        if partitioned
+            .unstemmed
+            .iter()
+            .any(|file| file.path == primary)
+        {
             if !declared.is_empty() {
                 return Err(InventoryError::Integrity(format!(
                     "preview GGUF {} is not a split GGUF in {}, so declared shared shards are unused",
@@ -1269,6 +1311,7 @@ impl ManagedModelStore {
         components.sort_by_key(|(index, _, _)| *index);
         let mut target_shards = Vec::new();
         let mut projector = None;
+        let mut audio = None;
         for (_, role, header) in components {
             match role {
                 ComponentRole::Weights | ComponentRole::Shard | ComponentRole::Draft => {
@@ -1281,6 +1324,14 @@ impl ManagedModelStore {
                         ));
                     }
                     projector = Some(header);
+                }
+                ComponentRole::Audio => {
+                    if audio.is_some() {
+                        return Err(InventoryError::InvalidRequest(
+                            "model resolves more than one audio encoder".to_owned(),
+                        ));
+                    }
+                    audio = Some(header);
                 }
                 ComponentRole::Mtp | ComponentRole::Auxiliary => {}
             }
@@ -1295,6 +1346,7 @@ impl ManagedModelStore {
             commit: snapshot.commit.clone(),
             target_shards,
             projector,
+            audio,
         })
     }
 
@@ -1335,8 +1387,7 @@ impl ManagedModelStore {
             }
         };
         let store = self.clone();
-        magnitude_service_utils::blocking::run(move || store.materialize_preview(artifact))
-            .await
+        magnitude_service_utils::blocking::run(move || store.materialize_preview(artifact)).await
     }
 
     async fn acquire_preview_artifact(
@@ -1804,6 +1855,12 @@ fn component_relationship(
         magnitude_service_contracts::ModelPreviewComponentRole::Projector => {
             ComponentRelationship::ProjectorFor {
                 projector: component.path.clone(),
+                model: primary.to_path_buf(),
+            }
+        }
+        magnitude_service_contracts::ModelPreviewComponentRole::Audio => {
+            ComponentRelationship::AudioFor {
+                audio: component.path.clone(),
                 model: primary.to_path_buf(),
             }
         }
@@ -2584,7 +2641,8 @@ impl ManagedModelStore {
                     path.display()
                 ))
             })?;
-        let (Ok(start), Ok(end)) = (usize::try_from(range.start), usize::try_from(range.end)) else {
+        let (Ok(start), Ok(end)) = (usize::try_from(range.start), usize::try_from(range.end))
+        else {
             return Err(InventoryError::Internal(
                 "range exceeds the host address range".to_owned(),
             ));
@@ -2682,8 +2740,13 @@ impl ManagedModelStore {
         &self,
         path: &Path,
         architectures: &crate::candidate_files::RecognizedArchitectures,
-    ) -> Result<(crate::gguf::LocalGguf, crate::candidate_files::HeaderClassification), InventoryError>
-    {
+    ) -> Result<
+        (
+            crate::gguf::LocalGguf,
+            crate::candidate_files::HeaderClassification,
+        ),
+        InventoryError,
+    > {
         let mut classified = None;
         let gguf = crate::inventory::local_gguf_cached(&self.cache, path, |local| {
             self.write_header(&local.header);
@@ -2716,8 +2779,11 @@ impl ManagedModelStore {
                 crate::candidate_files::classify_header(header, architectures)?
             }
         };
-        self.cache
-            .write_index(ModelIndexKind::CandidateClassification, &evidence, &classification);
+        self.cache.write_index(
+            ModelIndexKind::CandidateClassification,
+            &evidence,
+            &classification,
+        );
         Ok((gguf, classification.for_file(size_bytes)))
     }
 
@@ -2902,23 +2968,36 @@ mod tests {
     }
     use std::fs;
 
-    use magnitude_service_contracts::{HuggingFaceRecommendedVersion, LocalDeclaration};
     use magnitude_service_contracts::models::ModelFingerprint;
+    use magnitude_service_contracts::{HuggingFaceRecommendedVersion, LocalDeclaration};
 
     #[test]
     fn a_pasted_reference_searches_for_its_repository() {
         for (query, repository) in [
-            ("unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M", "unsloth/Qwen3.5-0.8B-GGUF"),
-            ("  unsloth/Qwen3.5-0.8B-GGUF:UD-Q4_K_XL ", "unsloth/Qwen3.5-0.8B-GGUF"),
+            (
+                "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
+                "unsloth/Qwen3.5-0.8B-GGUF",
+            ),
+            (
+                "  unsloth/Qwen3.5-0.8B-GGUF:UD-Q4_K_XL ",
+                "unsloth/Qwen3.5-0.8B-GGUF",
+            ),
             ("owner/repo/sub/model-Q4_K_M.gguf", "owner/repo"),
             ("hf:owner/repo/model.gguf", "owner/repo"),
             ("hf:owner/repo", "owner/repo"),
             ("owner/repo@main:Q8_0", "owner/repo"),
             ("owner/repo@refs/pr/3:draft/model.gguf", "owner/repo"),
-            ("https://huggingface.co/bartowski/Qwen_Qwen3.5-2B-GGUF", "bartowski/qwen_qwen3.5-2b-gguf"),
+            (
+                "https://huggingface.co/bartowski/Qwen_Qwen3.5-2B-GGUF",
+                "bartowski/qwen_qwen3.5-2b-gguf",
+            ),
             ("hf.co/owner/repo/blob/main/model.gguf", "owner/repo"),
         ] {
-            assert_eq!(pasted_repository(query).as_deref(), Some(repository), "{query}");
+            assert_eq!(
+                pasted_repository(query).as_deref(),
+                Some(repository),
+                "{query}"
+            );
         }
         for query in [
             "owner/repo",
@@ -3024,7 +3103,10 @@ mod tests {
                 lfs: None,
             }],
         }
-        .into_snapshot("meta-llama/Llama-3.2-1B-Instruct".to_owned(), &"b".repeat(40))
+        .into_snapshot(
+            "meta-llama/Llama-3.2-1B-Instruct".to_owned(),
+            &"b".repeat(40),
+        )
         .unwrap_err();
         let InventoryError::ModelOperation {
             code,
@@ -3035,7 +3117,10 @@ mod tests {
             panic!("a repository without GGUFs is a model operation failure: {error:?}");
         };
         assert_eq!(code, "hugging_face_repository_without_gguf");
-        assert_eq!(message, "This repository has no GGUF files Magnitude can use.");
+        assert_eq!(
+            message,
+            "This repository has no GGUF files Magnitude can use."
+        );
         assert!(!retryable);
     }
 
@@ -3295,7 +3380,9 @@ mod tests {
 
     #[test]
     fn retries_only_server_failures_never_a_rate_limit() {
-        assert!(!retryable_hub_status(reqwest::StatusCode::TOO_MANY_REQUESTS));
+        assert!(!retryable_hub_status(
+            reqwest::StatusCode::TOO_MANY_REQUESTS
+        ));
         assert!(retryable_hub_status(reqwest::StatusCode::BAD_GATEWAY));
         assert!(!retryable_hub_status(reqwest::StatusCode::NOT_FOUND));
         assert!(!retryable_hub_status(reqwest::StatusCode::UNAUTHORIZED));
@@ -3704,12 +3791,10 @@ mod tests {
                 0,
                 "the file ends before its aligned data offset"
             );
-            assert!(
-                matches!(
-                    header_prefix(&Arc::new(file.clone())),
-                    Ok(HeaderPrefix::Complete(length)) if length > file.len()
-                )
-            );
+            assert!(matches!(
+                header_prefix(&Arc::new(file.clone())),
+                Ok(HeaderPrefix::Complete(length)) if length > file.len()
+            ));
             let size = u64::try_from(file.len()).unwrap();
             let (endpoint, _, _) = serve_ranges(vec![("model-00001-of-00006.gguf", file.clone())]);
             let header = fetch_header(
@@ -4270,8 +4355,14 @@ mod tests {
         let bearer = Some("Bearer hf_test-token".to_owned());
         for (kind, requests) in [
             ("search", kinds(&credentialed, |path| path == "/api/models")),
-            ("resolve", kinds(&credentialed, |path| path.contains("/revision/"))),
-            ("header read", kinds(&credentialed, |path| path.contains("/resolve/"))),
+            (
+                "resolve",
+                kinds(&credentialed, |path| path.contains("/revision/")),
+            ),
+            (
+                "header read",
+                kinds(&credentialed, |path| path.contains("/resolve/")),
+            ),
         ] {
             assert!(!requests.is_empty(), "no {kind} request: {credentialed:?}");
             assert!(
@@ -4290,12 +4381,17 @@ mod tests {
         let anonymous = exercise().await;
         for (kind, requests) in [
             ("search", kinds(&anonymous, |path| path == "/api/models")),
-            ("resolve", kinds(&anonymous, |path| path.contains("/revision/"))),
+            (
+                "resolve",
+                kinds(&anonymous, |path| path.contains("/revision/")),
+            ),
         ] {
             assert!(!requests.is_empty(), "no {kind} request: {anonymous:?}");
         }
         assert!(
-            anonymous.iter().all(|(_, authorization)| authorization.is_none()),
+            anonymous
+                .iter()
+                .all(|(_, authorization)| authorization.is_none()),
             "{anonymous:?}"
         );
     }
@@ -4322,10 +4418,14 @@ mod tests {
     async fn a_restricted_repository_is_read_again_for_each_credential() {
         let (_temporary, store) = stub_store("http://127.0.0.1:9".to_owned()).await;
         let anonymous = store.restricted_access_scope(true);
-        store.configure_hub_credential(Some("hf_first".to_owned())).unwrap();
+        store
+            .configure_hub_credential(Some("hf_first".to_owned()))
+            .unwrap();
         let first = store.restricted_access_scope(true);
         assert_eq!(store.restricted_access_scope(false), "");
-        store.configure_hub_credential(Some("hf_second".to_owned())).unwrap();
+        store
+            .configure_hub_credential(Some("hf_second".to_owned()))
+            .unwrap();
         let second = store.restricted_access_scope(true);
         store.configure_hub_credential(None).unwrap();
         assert_eq!(store.restricted_access_scope(true), anonymous);
@@ -4351,7 +4451,10 @@ mod tests {
         repository: &str,
         commit: &str,
     ) -> crate::catalog::RecommendableModelCatalog {
-        use crate::catalog::{CatalogBaseId, CatalogQuant, CatalogVariantId, RecommendableModel, RecommendableModelCatalog};
+        use crate::catalog::{
+            CatalogBaseId, CatalogQuant, CatalogVariantId, RecommendableModel,
+            RecommendableModelCatalog,
+        };
         use magnitude_service_contracts::models::*;
         let package = ModelPackage {
             id: ModelPackageId("package_catalog".to_owned()),
@@ -4466,7 +4569,12 @@ mod tests {
                     )),
                     result("someone/Llama-MTP-GGUF", '9', "llama", &[]),
                     result("vision/Llama-Vision-GGUF", 'e', "clip", &[]),
-                    result("community/Llama-Finetune-GGUF", 'c', "llama", &["base/Llama"]),
+                    result(
+                        "community/Llama-Finetune-GGUF",
+                        'c',
+                        "llama",
+                        &["base/Llama"]
+                    ),
                     result("anonymous/Llama-Uncensored-GGUF", '7', "llama", &[]),
                 ])),
                 path if path.starts_with("/api/models/catalog/Llama-GGUF/revision/") => Some(
@@ -4485,7 +4593,9 @@ mod tests {
         let catalog = catalog_with_target("catalog/Llama-GGUF", &"a".repeat(40));
         let recommended = HuggingFaceRecommendedVersion {
             label: "Q4_K_M".to_owned(),
-            model_id: "hf:community/Llama-Finetune-GGUF/model-Q4_K_M.gguf".parse().unwrap(),
+            model_id: "hf:community/Llama-Finetune-GGUF/model-Q4_K_M.gguf"
+                .parse()
+                .unwrap(),
             size_bytes: 4_000_000_000,
             download_bytes: 4_000_000_000,
             assessment: magnitude_service_contracts::models::ModelAssessment::Unsupported {
@@ -4500,7 +4610,9 @@ mod tests {
             NoRefusals::new(),
             CatalogLineage::new(Arc::clone(&store), catalog),
             StubCatalog::empty(),
-            Arc::new(StubRecommendations(crate::search_shape::SearchRecommendation::Version(recommended.clone()))),
+            Arc::new(StubRecommendations(
+                crate::search_shape::SearchRecommendation::Version(recommended.clone()),
+            )),
         );
         let results = search_checked(
             &discovery,
@@ -4566,7 +4678,10 @@ mod tests {
             }),
             "a result's base is the Hub's baseModels with its relation"
         );
-        assert_eq!(results.results[2].base, None, "baseModels naming no model is no base");
+        assert_eq!(
+            results.results[2].base, None,
+            "baseModels naming no model is no base"
+        );
         assert!(
             results.results[2..]
                 .iter()
@@ -4574,7 +4689,9 @@ mod tests {
             "a supported result carries its repository's recommended version"
         );
         assert!(
-            results.results[..2].iter().all(|result| result.recommended.is_none()),
+            results.results[..2]
+                .iter()
+                .all(|result| result.recommended.is_none()),
             "an unsupported result is never inspected"
         );
     }
@@ -4615,7 +4732,9 @@ mod tests {
             NoRefusals::new(),
             CatalogLineage::new(Arc::clone(&store), catalog),
             StubCatalog::empty(),
-            Arc::new(StubRecommendations(crate::search_shape::SearchRecommendation::Unknown)),
+            Arc::new(StubRecommendations(
+                crate::search_shape::SearchRecommendation::Unknown,
+            )),
         );
 
         let trending = discovery
@@ -4645,7 +4764,10 @@ mod tests {
             .await
             .expect("pasted catalog URL search");
         assert!(
-            direct.results.iter().any(|result| result.repository == "catalog/Llama-GGUF"),
+            direct
+                .results
+                .iter()
+                .any(|result| result.repository == "catalog/Llama-GGUF"),
             "explicitly pasted Hugging Face link is never hidden by catalog exclusion"
         );
 
@@ -4657,7 +4779,8 @@ mod tests {
             recorded[0]
         );
         assert!(
-            recorded[1].contains("search=catalog%2Fllama-gguf") && recorded[1].contains("sort=downloads"),
+            recorded[1].contains("search=catalog%2Fllama-gguf")
+                && recorded[1].contains("sort=downloads"),
             "pasted link searches for the repository sorted by downloads: {}",
             recorded[1]
         );
@@ -4679,7 +4802,10 @@ mod tests {
         results: Vec<Checked>,
     }
 
-    async fn search_checked(discovery: &HuggingFaceDiscovery, request: HuggingFaceModelSearchRequest) -> CheckedPage {
+    async fn search_checked(
+        discovery: &HuggingFaceDiscovery,
+        request: HuggingFaceModelSearchRequest,
+    ) -> CheckedPage {
         let listed = discovery.search(request).await.unwrap().results;
         let mut results = Vec::new();
         for result in listed {
@@ -4693,7 +4819,15 @@ mod tests {
                 })
                 .await
                 .unwrap();
-            if let HuggingFaceRepositoryCheck::Model { architecture, variant_of, base, unsupported, recommended, .. } = check {
+            if let HuggingFaceRepositoryCheck::Model {
+                architecture,
+                variant_of,
+                base,
+                unsupported,
+                recommended,
+                ..
+            } = check
+            {
                 results.push(Checked {
                     repository: result.repository,
                     gated: result.gated,
@@ -4731,7 +4865,9 @@ mod tests {
 
     impl NoRecommendations {
         fn new() -> Arc<dyn RecommendedVersions> {
-            Arc::new(StubRecommendations(crate::search_shape::SearchRecommendation::Unknown))
+            Arc::new(StubRecommendations(
+                crate::search_shape::SearchRecommendation::Unknown,
+            ))
         }
     }
 
@@ -4808,7 +4944,11 @@ mod tests {
 
         fn commit(&self) -> String {
             let digest = Sha256::digest(self.id.as_bytes());
-            digest.iter().take(20).map(|byte| format!("{byte:02x}")).collect()
+            digest
+                .iter()
+                .take(20)
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
         }
     }
 
@@ -4877,9 +5017,15 @@ mod tests {
                 .unwrap(),
             );
             for (path, _, bytes) in &repository.files {
-                throttled.insert(format!("/{}/resolve/{commit}/{path}", repository.id), repository.file_429s);
+                throttled.insert(
+                    format!("/{}/resolve/{commit}/{path}", repository.id),
+                    repository.file_429s,
+                );
                 if let Some(bytes) = bytes {
-                    files.insert(format!("/{}/resolve/{commit}/{path}", repository.id), bytes.clone());
+                    files.insert(
+                        format!("/{}/resolve/{commit}/{path}", repository.id),
+                        bytes.clone(),
+                    );
                 }
             }
         }
@@ -4909,7 +5055,9 @@ mod tests {
                         .nth(1)
                         .unwrap_or("/")
                         .to_owned();
-                    let path = target.split_once('?').map_or(target.as_str(), |(path, _)| path);
+                    let path = target
+                        .split_once('?')
+                        .map_or(target.as_str(), |(path, _)| path);
                     let mut range = None;
                     loop {
                         let mut line = String::new();
@@ -4944,11 +5092,12 @@ mod tests {
                     if !path.starts_with("/api/") {
                         counted.fetch_add(1, Ordering::SeqCst);
                     }
-                    let refused = throttled
-                        .lock()
-                        .unwrap()
-                        .get_mut(path)
-                        .is_some_and(|left| *left > 0 && { *left -= 1; true });
+                    let refused = throttled.lock().unwrap().get_mut(path).is_some_and(|left| {
+                        *left > 0 && {
+                            *left -= 1;
+                            true
+                        }
+                    });
                     if refused {
                         // A refusal whose body is a well-formed GGUF header of a projector: read as
                         // file bytes, it would make the repository look like it holds no model.
@@ -4968,11 +5117,17 @@ mod tests {
                         return json(&mut connection, body);
                     }
                     if path.starts_with("/api/") {
-                        let _ = write!(connection, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = write!(
+                            connection,
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
                         return;
                     }
                     let Some(file) = files.get(path) else {
-                        let _ = write!(connection, "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        let _ = write!(
+                            connection,
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
                         return;
                     };
                     let (start, end) = range.unwrap_or((0, file.len() - 1));
@@ -5023,9 +5178,9 @@ mod tests {
         )
         .await
         .results
-            .into_iter()
-            .map(|result| (result.repository.clone(), result))
-            .collect()
+        .into_iter()
+        .map(|result| (result.repository.clone(), result))
+        .collect()
     }
 
     fn catalog_fingerprint(fixture: &str) -> ModelFingerprint {
@@ -5045,7 +5200,10 @@ mod tests {
 
     fn architecture_only(architecture: &str) -> Vec<u8> {
         crate::test_gguf::gguf_bytes(
-            &[("general.architecture", crate::test_gguf::Meta::Str(architecture))],
+            &[(
+                "general.architecture",
+                crate::test_gguf::Meta::Str(architecture),
+            )],
             &["token_embd.weight"],
         )
     }
@@ -5055,32 +5213,51 @@ mod tests {
         use crate::test_gguf::fixture_header;
         use std::sync::atomic::Ordering;
         let (endpoint, requests, sent) = serve_repositories(vec![
-            StubRepository::new("HauhauCS/Gemma-4-E2B-Uncensored-HauhauCS-Aggressive", Some("gemma4"))
-                .file("mmproj-Gemma-4-E2B-f16.gguf", 9_000_000_000, None)
-                .file(
-                    "Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q2_K_P.gguf",
-                    2_000_000_000,
-                    Some(fixture_header("Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q2_K_P")),
-                ),
+            StubRepository::new(
+                "HauhauCS/Gemma-4-E2B-Uncensored-HauhauCS-Aggressive",
+                Some("gemma4"),
+            )
+            .file("mmproj-Gemma-4-E2B-f16.gguf", 9_000_000_000, None)
+            .file(
+                "Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q2_K_P.gguf",
+                2_000_000_000,
+                Some(fixture_header(
+                    "Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q2_K_P",
+                )),
+            ),
             StubRepository::new("someone/Qwen3.5-4B-GGUF", Some("qwen35")).file(
                 "Qwen3.5-4B-Q3_K_M.gguf",
                 2_000_000_000,
                 Some(fixture_header("Qwen3.5-4B-Q3_K_M")),
             ),
-            StubRepository::new("broken/Gemma-4-GGUF", Some("gemma4"))
-                .file("missing-Q4_K_M.gguf", 2_000_000_000, None),
+            StubRepository::new("broken/Gemma-4-GGUF", Some("gemma4")).file(
+                "missing-Q4_K_M.gguf",
+                2_000_000_000,
+                None,
+            ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
-        let gemma: ModelId = "hf:unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf".parse().unwrap();
-        let catalog = vec![(gemma.clone(), catalog_fingerprint("gemma-4-E2B-it-qat-UD-Q4_K_XL"))];
+        let gemma: ModelId = "hf:unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf"
+            .parse()
+            .unwrap();
+        let catalog = vec![(
+            gemma.clone(),
+            catalog_fingerprint("gemma-4-E2B-it-qat-UD-Q4_K_XL"),
+        )];
         let variants = |results: BTreeMap<String, Checked>| {
             results
                 .into_iter()
-                .map(|(repository, result)| (repository, result.variant_of, result.unsupported.is_empty()))
+                .map(|(repository, result)| {
+                    (repository, result.variant_of, result.unsupported.is_empty())
+                })
                 .collect::<Vec<_>>()
         };
         let expected = vec![
-            ("HauhauCS/Gemma-4-E2B-Uncensored-HauhauCS-Aggressive".to_owned(), Some(gemma.clone()), true),
+            (
+                "HauhauCS/Gemma-4-E2B-Uncensored-HauhauCS-Aggressive".to_owned(),
+                Some(gemma.clone()),
+                true,
+            ),
             ("broken/Gemma-4-GGUF".to_owned(), None, true),
             ("someone/Qwen3.5-4B-GGUF".to_owned(), None, true),
         ];
@@ -5125,9 +5302,15 @@ mod tests {
                 .file(
                     "BF16/Gemma-4-E2B-BF16-00001-of-00002.gguf",
                     3_500_000_000,
-                    Some(fixture_header("Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q2_K_P")),
+                    Some(fixture_header(
+                        "Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q2_K_P",
+                    )),
                 )
-                .file("BF16/Gemma-4-E2B-BF16-00002-of-00002.gguf", 3_500_000_000, None)
+                .file(
+                    "BF16/Gemma-4-E2B-BF16-00002-of-00002.gguf",
+                    3_500_000_000,
+                    None,
+                )
                 .file(
                     "Gemma-4-E2B-Q4_K_M.gguf",
                     5_000_000_000,
@@ -5135,11 +5318,16 @@ mod tests {
                 ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
-        let gemma: ModelId = "hf:unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf".parse().unwrap();
+        let gemma: ModelId = "hf:unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf"
+            .parse()
+            .unwrap();
         let discovery = shape_discovery(
             &store,
             &["gemma4", "qwen35"],
-            vec![(gemma.clone(), catalog_fingerprint("gemma-4-E2B-it-qat-UD-Q4_K_XL"))],
+            vec![(
+                gemma.clone(),
+                catalog_fingerprint("gemma-4-E2B-it-qat-UD-Q4_K_XL"),
+            )],
         );
         let result = &search_all(&discovery).await["someone/Gemma-4-E2B-GGUF"];
         assert_eq!(
@@ -5155,8 +5343,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_missing_hub_architecture_comes_from_the_model_file() {
         use crate::test_gguf::fixture_header;
-        let mut refused = StubRepository::new("someone/Refused-GGUF", None)
-            .file("Refused-Q4_K_M.gguf", 2_000_000_000, None);
+        let mut refused = StubRepository::new("someone/Refused-GGUF", None).file(
+            "Refused-Q4_K_M.gguf",
+            2_000_000_000,
+            None,
+        );
         refused.gated = true;
         let (endpoint, _, _) = serve_repositories(vec![
             StubRepository::new("someone/Qwen3.5-4B-GGUF", None).file(
@@ -5164,14 +5355,27 @@ mod tests {
                 2_000_000_000,
                 Some(fixture_header("Qwen3.5-4B-Q3_K_M")),
             ),
-            StubRepository::new("someone/Image-GGUF", None)
-                .file("image-Q8_0.gguf", 2_000_000_000, Some(architecture_only("qwen_image"))),
-            StubRepository::new("someone/Matrix-GGUF", None)
-                .file("imatrix.gguf", 13_000_000, Some(imatrix())),
-            StubRepository::new("someone/Unreachable-GGUF", None)
-                .file("model-Q4_K_M.gguf", 2_000_000_000, None),
+            StubRepository::new("someone/Image-GGUF", None).file(
+                "image-Q8_0.gguf",
+                2_000_000_000,
+                Some(architecture_only("qwen_image")),
+            ),
+            StubRepository::new("someone/Matrix-GGUF", None).file(
+                "imatrix.gguf",
+                13_000_000,
+                Some(imatrix()),
+            ),
+            StubRepository::new("someone/Unreachable-GGUF", None).file(
+                "model-Q4_K_M.gguf",
+                2_000_000_000,
+                None,
+            ),
             StubRepository::new("someone/Mistral-7B-GGUF", None)
-                .file("Mistral-7B-Q8_0.gguf", 2_000_000_000, Some(fixture_header("Qwen3.5-4B-Q3_K_M")))
+                .file(
+                    "Mistral-7B-Q8_0.gguf",
+                    2_000_000_000,
+                    Some(fixture_header("Qwen3.5-4B-Q3_K_M")),
+                )
                 .file("Mistral-7B-bf16.gguf", 0, None),
             refused,
         ]);
@@ -5179,17 +5383,26 @@ mod tests {
         let results = search_all(&shape_discovery(&store, &["qwen35"], Vec::new())).await;
         let state = |repository: &str| {
             let result = &results[repository];
-            (result.architecture.clone(), result.unsupported.clone(), result.gated)
+            (
+                result.architecture.clone(),
+                result.unsupported.clone(),
+                result.gated,
+            )
         };
         let unreadable = vec![UnsupportedReason::Known(KnownUnsupportedReason::Unreadable)];
-        assert_eq!(state("someone/Qwen3.5-4B-GGUF"), (Some("qwen35".to_owned()), Vec::new(), false));
+        assert_eq!(
+            state("someone/Qwen3.5-4B-GGUF"),
+            (Some("qwen35".to_owned()), Vec::new(), false)
+        );
         assert_eq!(
             state("someone/Image-GGUF"),
             (
                 Some("qwen_image".to_owned()),
-                vec![UnsupportedReason::Known(KnownUnsupportedReason::Architecture {
-                    architecture: "qwen_image".to_owned()
-                })],
+                vec![UnsupportedReason::Known(
+                    KnownUnsupportedReason::Architecture {
+                        architecture: "qwen_image".to_owned()
+                    }
+                )],
                 false
             )
         );
@@ -5227,30 +5440,50 @@ mod tests {
         let Ok(Walk::Complete(layout)) = walk(&header) else {
             panic!("complete header");
         };
-        let entry = |key: &str| layout.entries.iter().find(|entry| entry.head().key == key).unwrap();
-        let (nextn, tokens) = (entry("qwen35.nextn_predict_layers"), entry("tokenizer.ggml.tokens"));
+        let entry = |key: &str| {
+            layout
+                .entries
+                .iter()
+                .find(|entry| entry.head().key == key)
+                .unwrap()
+        };
+        let (nextn, tokens) = (
+            entry("qwen35.nextn_predict_layers"),
+            entry("tokenizer.ggml.tokens"),
+        );
         let mut moved = header[..nextn.head().start].to_vec();
         moved.extend_from_slice(&header[nextn.end..tokens.end]);
         moved.extend_from_slice(&header[nextn.head().start..nextn.end]);
         moved.extend_from_slice(&header[tokens.end..]);
         let prefix_shape = shape_of(&moved[..SHAPE_PREFIX_BYTES]).unwrap();
         let catalog_shape = shape_of(&header).unwrap();
-        assert_ne!(prefix_shape, catalog_shape, "the prefix counts the MTP layer as a block");
+        assert_ne!(
+            prefix_shape, catalog_shape,
+            "the prefix counts the MTP layer as a block"
+        );
         assert_eq!(shape_of(&moved), Some(catalog_shape.clone()));
         let length = moved.len() as u64;
         let (endpoint, _, sent) = serve_repositories(vec![
-            StubRepository::new("someone/Qwen3.5-4B-MTP-GGUF", Some("qwen35"))
-                .file("Qwen3.5-4B-MTP-Q3_K_M.gguf", length, Some(moved)),
+            StubRepository::new("someone/Qwen3.5-4B-MTP-GGUF", Some("qwen35")).file(
+                "Qwen3.5-4B-MTP-Q3_K_M.gguf",
+                length,
+                Some(moved),
+            ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
-        let qwen: ModelId = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-Q4_K_XL.gguf".parse().unwrap();
+        let qwen: ModelId = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-Q4_K_XL.gguf"
+            .parse()
+            .unwrap();
         let results = search_all(&shape_discovery(
             &store,
             &["qwen35"],
             vec![(qwen.clone(), catalog_shape.fingerprint())],
         ))
         .await;
-        assert_eq!(results["someone/Qwen3.5-4B-MTP-GGUF"].variant_of, Some(qwen));
+        assert_eq!(
+            results["someone/Qwen3.5-4B-MTP-GGUF"].variant_of,
+            Some(qwen)
+        );
         assert!(sent.load(std::sync::atomic::Ordering::SeqCst) > SHAPE_PREFIX_BYTES);
     }
 
@@ -5265,7 +5498,9 @@ mod tests {
         let name = b"output.weight";
         let at = header
             .windows(8 + name.len())
-            .rposition(|window| window[..8] == (name.len() as u64).to_le_bytes() && &window[8..] == name)
+            .rposition(|window| {
+                window[..8] == (name.len() as u64).to_le_bytes() && &window[8..] == name
+            })
             .unwrap()
             + 8
             + name.len();
@@ -5276,11 +5511,16 @@ mod tests {
         assert_eq!(shape_of(&header[..SHAPE_PREFIX_BYTES]), None);
         let length = header.len() as u64;
         let (endpoint, _, _) = serve_repositories(vec![
-            StubRepository::new("someone/Bonsai-27B-GGUF", Some("qwen35"))
-                .file("Bonsai-27B-PTQ1_0.gguf", length, Some(header)),
+            StubRepository::new("someone/Bonsai-27B-GGUF", Some("qwen35")).file(
+                "Bonsai-27B-PTQ1_0.gguf",
+                length,
+                Some(header),
+            ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
-        let qwen: ModelId = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-Q4_K_XL.gguf".parse().unwrap();
+        let qwen: ModelId = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-Q4_K_XL.gguf"
+            .parse()
+            .unwrap();
         let results = search_all(&shape_discovery(
             &store,
             &["qwen35"],
@@ -5288,8 +5528,15 @@ mod tests {
         ))
         .await;
         let result = &results["someone/Bonsai-27B-GGUF"];
-        assert_eq!(result.variant_of, Some(qwen), "the shape comes from metadata alone");
-        assert!(result.unsupported.is_empty(), "weight support is decided at inspection");
+        assert_eq!(
+            result.variant_of,
+            Some(qwen),
+            "the shape comes from metadata alone"
+        );
+        assert!(
+            result.unsupported.is_empty(),
+            "weight support is decided at inspection"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -5351,28 +5598,50 @@ mod tests {
         );
         let head = crate::test_gguf::gguf_bytes(
             &[
-                ("general.architecture", crate::test_gguf::Meta::Str("qwen4exp")),
+                (
+                    "general.architecture",
+                    crate::test_gguf::Meta::Str("qwen4exp"),
+                ),
                 ("qwen4exp.block_count", crate::test_gguf::Meta::U32(49)),
-                ("qwen4exp.nextn_predict_layers", crate::test_gguf::Meta::U32(1)),
+                (
+                    "qwen4exp.nextn_predict_layers",
+                    crate::test_gguf::Meta::U32(1),
+                ),
             ],
             &["blk.48.nextn.eh_proj.weight"],
         );
         let (endpoint, requests, _) = serve_repositories(vec![
             StubRepository::new("someone/Roleplay-1B", None),
-            StubRepository::new("paperniuk/Qwen3.8-Flash-Next-MTP-block", Some("qwen4exp"))
-                .file("Qwen3.8-Flash-Next-MTP-block.gguf", 1_519_036_352, Some(head)),
+            StubRepository::new("paperniuk/Qwen3.8-Flash-Next-MTP-block", Some("qwen4exp")).file(
+                "Qwen3.8-Flash-Next-MTP-block.gguf",
+                1_519_036_352,
+                Some(head),
+            ),
             StubRepository::new("meshllm/Llama-8B-layers", Some("llama"))
-                .file("projectors/projector-00000.gguf", 3_000_000_000, Some(architecture_only("clip")))
+                .file(
+                    "projectors/projector-00000.gguf",
+                    3_000_000_000,
+                    Some(architecture_only("clip")),
+                )
                 .file("shared/output.gguf", 900_000_000, Some(piece.clone()))
                 .file("layers/layer-00000.gguf", 280_000_000, Some(piece.clone())),
             // A split set's first shard holds only some of the set's tensors, fewer than its
             // blocks too, and is still the model.
             StubRepository::new("someone/Llama-405B-GGUF", Some("llama"))
-                .file("BF16/Llama-405B-BF16-00001-of-00002.gguf", 50_000_000_000, Some(piece))
-                .file("BF16/Llama-405B-BF16-00002-of-00002.gguf", 50_000_000_000, None),
+                .file(
+                    "BF16/Llama-405B-BF16-00001-of-00002.gguf",
+                    50_000_000_000,
+                    Some(piece),
+                )
+                .file(
+                    "BF16/Llama-405B-BF16-00002-of-00002.gguf",
+                    50_000_000_000,
+                    None,
+                ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
-        let results = search_all(&shape_discovery(&store, &["llama", "qwen4exp"], Vec::new())).await;
+        let results =
+            search_all(&shape_discovery(&store, &["llama", "qwen4exp"], Vec::new())).await;
         assert!(
             !results.contains_key("someone/Roleplay-1B"),
             "a repository holding no GGUF at all is no result: nothing in it can be added"
@@ -5388,7 +5657,10 @@ mod tests {
             Vec::new(),
             "a split set's shards are never taken for layer-split pieces"
         );
-        assert_eq!(results["someone/Llama-405B-GGUF"].architecture.as_deref(), Some("llama"));
+        assert_eq!(
+            results["someone/Llama-405B-GGUF"].architecture.as_deref(),
+            Some("llama")
+        );
         assert!(
             !results.contains_key("paperniuk/Qwen3.8-Flash-Next-MTP-block"),
             "a prediction head alone (prediction layers over fewer tensors than blocks) is a \
@@ -5470,14 +5742,23 @@ mod tests {
             &[
                 ("general.architecture", Meta::Str("llama")),
                 ("general.base_model.count", Meta::U32(2)),
-                ("general.base_model.0.repo_url", Meta::Str("https://huggingface.co/Zeta/Base-8B")),
-                ("general.base_model.1.repo_url", Meta::Str("https://huggingface.co/Alpha/Other-8B")),
+                (
+                    "general.base_model.0.repo_url",
+                    Meta::Str("https://huggingface.co/Zeta/Base-8B"),
+                ),
+                (
+                    "general.base_model.1.repo_url",
+                    Meta::Str("https://huggingface.co/Alpha/Other-8B"),
+                ),
             ],
             &["token_embd.weight"],
         );
         let (endpoint, _, _) = serve_repositories(vec![
-            StubRepository::new("someone/Base-8B-Finetune-GGUF", Some("llama"))
-                .file("Base-8B-Finetune-Q4_K_M.gguf", 5_000_000_000, Some(header)),
+            StubRepository::new("someone/Base-8B-Finetune-GGUF", Some("llama")).file(
+                "Base-8B-Finetune-Q4_K_M.gguf",
+                5_000_000_000,
+                Some(header),
+            ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
         let results = search_all(&shape_discovery(&store, &["llama"], Vec::new())).await;
@@ -5502,25 +5783,43 @@ mod tests {
             // The Hub took its architecture from the projector, and the model file's read fails.
             StubRepository::new("Jackrong/Qwopus3.6-35B-A3B-Coder-MTP-GGUF", Some("clip"))
                 .file("Qwopus3.6-35B-A3B-Coder-Q4_K_M.gguf", 21_000_000_000, None)
-                .file("mmproj-F32.gguf", 1_800_000_000, Some(architecture_only("clip"))),
+                .file(
+                    "mmproj-F32.gguf",
+                    1_800_000_000,
+                    Some(architecture_only("clip")),
+                ),
             StubRepository::new("someone/Llama-Vision-GGUF", Some("clip"))
                 .file("Llama-Q4_K_M.gguf", 5_000_000_000, Some(llama()))
-                .file("mmproj-F16.gguf", 900_000_000, Some(architecture_only("clip"))),
+                .file(
+                    "mmproj-F16.gguf",
+                    900_000_000,
+                    Some(architecture_only("clip")),
+                ),
             // Safetensors and one projector GGUF: no GGUF model at all.
-            StubRepository::new("huihui-ai/Huihui-Qwen3.5-4B-abliterated", Some("clip"))
-                .file("mmproj-model-f16.gguf", 670_000_000, Some(architecture_only("clip"))),
+            StubRepository::new("huihui-ai/Huihui-Qwen3.5-4B-abliterated", Some("clip")).file(
+                "mmproj-model-f16.gguf",
+                670_000_000,
+                Some(architecture_only("clip")),
+            ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
         let results = search_all(&shape_discovery(&store, &["llama"], Vec::new())).await;
         let qwopus = &results["Jackrong/Qwopus3.6-35B-A3B-Coder-MTP-GGUF"];
         assert_eq!(
-            (qwopus.architecture.as_deref(), qwopus.unsupported.as_slice(), &qwopus.variant_of),
+            (
+                qwopus.architecture.as_deref(),
+                qwopus.unsupported.as_slice(),
+                &qwopus.variant_of
+            ),
             (None, &[][..], &None),
             "an unread model file leaves the row without an architecture, a variant or a verdict"
         );
         let vision = &results["someone/Llama-Vision-GGUF"];
         assert_eq!(vision.architecture.as_deref(), Some("llama"));
-        assert!(vision.unsupported.is_empty(), "the model file's header decides");
+        assert!(
+            vision.unsupported.is_empty(),
+            "the model file's header decides"
+        );
         assert!(
             !results.contains_key("huihui-ai/Huihui-Qwen3.5-4B-abliterated"),
             "a repository whose only GGUF is a projector holds no GGUF model"
@@ -5536,10 +5835,16 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_previewed_model_of_a_withheld_family_is_unsupported() {
         let (endpoint, _, _) = serve_repositories(vec![
-            StubRepository::new("someone/DeepSeek-V4.1-Flash-GGUF", Some("deepseek41"))
-                .file("model.gguf", 2_000_000_000, Some(architecture_only("deepseek41"))),
-            StubRepository::new("someone/Llama-8B-GGUF", Some("llama"))
-                .file("model.gguf", 2_000_000_000, Some(architecture_only("llama"))),
+            StubRepository::new("someone/DeepSeek-V4.1-Flash-GGUF", Some("deepseek41")).file(
+                "model.gguf",
+                2_000_000_000,
+                Some(architecture_only("deepseek41")),
+            ),
+            StubRepository::new("someone/Llama-8B-GGUF", Some("llama")).file(
+                "model.gguf",
+                2_000_000_000,
+                Some(architecture_only("llama")),
+            ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
         let discovery = HuggingFaceDiscovery::new(
@@ -5557,9 +5862,11 @@ mod tests {
         let results = search_all(&discovery).await;
         assert_eq!(
             results["someone/DeepSeek-V4.1-Flash-GGUF"].unsupported,
-            [UnsupportedReason::Known(KnownUnsupportedReason::Architecture {
-                architecture: "deepseek41".to_owned()
-            })],
+            [UnsupportedReason::Known(
+                KnownUnsupportedReason::Architecture {
+                    architecture: "deepseek41".to_owned()
+                }
+            )],
             "a withheld family's model is listed as unsupported"
         );
         assert!(
@@ -5574,19 +5881,35 @@ mod tests {
         let dflash = crate::test_gguf::gguf_bytes(
             &[
                 ("general.architecture", Meta::Str("dflash-draft")),
-                ("general.tags", Meta::Strs(&["dflash", "speculative-decoding", "block-diffusion"])),
+                (
+                    "general.tags",
+                    Meta::Strs(&["dflash", "speculative-decoding", "block-diffusion"]),
+                ),
                 ("dflash-draft.block_count", Meta::U32(1)),
             ],
             &["blk.0.attn_q.weight"],
         );
         let (endpoint, _, _) = serve_repositories(vec![
-            StubRepository::new("psychopenguin/Qwen3.5-4B-DFlash-FP16-GGUF", Some("dflash-draft"))
-                .file("Qwen3.5-4B-DFlash-FP16.gguf", 1_080_000_000, Some(dflash.clone()))
-                .file("Qwen3.5-4B-DFlash-Q4_K_M.gguf", 300_000_000, Some(dflash)),
-            StubRepository::new("someone/DeepSeek-V4-GGUF", Some("deepseek4"))
-                .file("model.gguf", 2_000_000_000, Some(architecture_only("deepseek4"))),
-            StubRepository::new("someone/Mislabelled-GGUF", Some("qwen3moe"))
-                .file("model.gguf", 2_000_000_000, Some(architecture_only("llama"))),
+            StubRepository::new(
+                "psychopenguin/Qwen3.5-4B-DFlash-FP16-GGUF",
+                Some("dflash-draft"),
+            )
+            .file(
+                "Qwen3.5-4B-DFlash-FP16.gguf",
+                1_080_000_000,
+                Some(dflash.clone()),
+            )
+            .file("Qwen3.5-4B-DFlash-Q4_K_M.gguf", 300_000_000, Some(dflash)),
+            StubRepository::new("someone/DeepSeek-V4-GGUF", Some("deepseek4")).file(
+                "model.gguf",
+                2_000_000_000,
+                Some(architecture_only("deepseek4")),
+            ),
+            StubRepository::new("someone/Mislabelled-GGUF", Some("qwen3moe")).file(
+                "model.gguf",
+                2_000_000_000,
+                Some(architecture_only("llama")),
+            ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
         let results = search_all(&shape_discovery(&store, &["llama"], Vec::new())).await;
@@ -5597,9 +5920,11 @@ mod tests {
         );
         assert_eq!(
             results["someone/DeepSeek-V4-GGUF"].unsupported,
-            [UnsupportedReason::Known(KnownUnsupportedReason::Architecture {
-                architecture: "deepseek4".to_owned()
-            })],
+            [UnsupportedReason::Known(
+                KnownUnsupportedReason::Architecture {
+                    architecture: "deepseek4".to_owned()
+                }
+            )],
             "a model of an architecture the engine doesn't run is still listed as unsupported"
         );
         assert!(
@@ -5614,7 +5939,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_check_cut_short_by_a_rate_limit_runs_again_once_the_pause_passes() {
         use crate::test_gguf::fixture_header;
-        let gemma = || Some(fixture_header("Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q2_K_P"));
+        let gemma = || {
+            Some(fixture_header(
+                "Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q2_K_P",
+            ))
+        };
         let (endpoint, _, _) = serve_repositories(vec![
             StubRepository::new("someone/Listing-Refused-GGUF", Some("gemma4"))
                 .file("model-Q4_K_M.gguf", 2_000_000_000, gemma())
@@ -5625,14 +5954,23 @@ mod tests {
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
         let catalog = vec![(
-            "hf:unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf".parse::<ModelId>().unwrap(),
+            "hf:unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf"
+                .parse::<ModelId>()
+                .unwrap(),
             catalog_fingerprint("gemma-4-E2B-it-qat-UD-Q4_K_XL"),
         )];
         let results = search_all(&shape_discovery(&store, &["gemma4"], catalog)).await;
-        for repository in ["someone/Listing-Refused-GGUF", "someone/Header-Refused-GGUF"] {
+        for repository in [
+            "someone/Listing-Refused-GGUF",
+            "someone/Header-Refused-GGUF",
+        ] {
             assert_eq!(
                 results[repository].variant_of,
-                Some("hf:unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf".parse::<ModelId>().unwrap()),
+                Some(
+                    "hf:unsloth/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-UD-Q4_K_XL.gguf"
+                        .parse::<ModelId>()
+                        .unwrap()
+                ),
                 "{repository}: a refused read was never cached, and the check ran again once \
                  Retry-After passed"
             );
@@ -5648,7 +5986,10 @@ mod tests {
         let metadata_shard = |architecture: &'static str| {
             crate::test_gguf::gguf_bytes(
                 &[
-                    ("general.architecture", crate::test_gguf::Meta::Str(architecture)),
+                    (
+                        "general.architecture",
+                        crate::test_gguf::Meta::Str(architecture),
+                    ),
                     ("llama.block_count", crate::test_gguf::Meta::U32(126)),
                     ("qwen4exp.block_count", crate::test_gguf::Meta::U32(48)),
                 ],
@@ -5656,18 +5997,40 @@ mod tests {
             )
         };
         let mut flash = StubRepository::new("AtomicChat/Qwen3.8-Flash-Next-GGUF", Some("qwen4exp"))
-            .file("mmproj-Qwen3.8-Flash-Next-BF16.gguf", 907_542_784, Some(architecture_only("clip")))
+            .file(
+                "mmproj-Qwen3.8-Flash-Next-BF16.gguf",
+                907_542_784,
+                Some(architecture_only("clip")),
+            )
             .file("imatrix.gguf", 580_038_688, Some(imatrix()));
         const FLASH: [&str; 28] = [
-            "Q4/Flash-Q4-00001-of-00028.gguf", "Q4/Flash-Q4-00002-of-00028.gguf", "Q4/Flash-Q4-00003-of-00028.gguf",
-            "Q4/Flash-Q4-00004-of-00028.gguf", "Q4/Flash-Q4-00005-of-00028.gguf", "Q4/Flash-Q4-00006-of-00028.gguf",
-            "Q4/Flash-Q4-00007-of-00028.gguf", "Q4/Flash-Q4-00008-of-00028.gguf", "Q4/Flash-Q4-00009-of-00028.gguf",
-            "Q4/Flash-Q4-00010-of-00028.gguf", "Q4/Flash-Q4-00011-of-00028.gguf", "Q4/Flash-Q4-00012-of-00028.gguf",
-            "Q4/Flash-Q4-00013-of-00028.gguf", "Q4/Flash-Q4-00014-of-00028.gguf", "Q4/Flash-Q4-00015-of-00028.gguf",
-            "Q4/Flash-Q4-00016-of-00028.gguf", "Q4/Flash-Q4-00017-of-00028.gguf", "Q4/Flash-Q4-00018-of-00028.gguf",
-            "Q4/Flash-Q4-00019-of-00028.gguf", "Q4/Flash-Q4-00020-of-00028.gguf", "Q4/Flash-Q4-00021-of-00028.gguf",
-            "Q4/Flash-Q4-00022-of-00028.gguf", "Q4/Flash-Q4-00023-of-00028.gguf", "Q4/Flash-Q4-00024-of-00028.gguf",
-            "Q4/Flash-Q4-00025-of-00028.gguf", "Q4/Flash-Q4-00026-of-00028.gguf", "Q4/Flash-Q4-00027-of-00028.gguf",
+            "Q4/Flash-Q4-00001-of-00028.gguf",
+            "Q4/Flash-Q4-00002-of-00028.gguf",
+            "Q4/Flash-Q4-00003-of-00028.gguf",
+            "Q4/Flash-Q4-00004-of-00028.gguf",
+            "Q4/Flash-Q4-00005-of-00028.gguf",
+            "Q4/Flash-Q4-00006-of-00028.gguf",
+            "Q4/Flash-Q4-00007-of-00028.gguf",
+            "Q4/Flash-Q4-00008-of-00028.gguf",
+            "Q4/Flash-Q4-00009-of-00028.gguf",
+            "Q4/Flash-Q4-00010-of-00028.gguf",
+            "Q4/Flash-Q4-00011-of-00028.gguf",
+            "Q4/Flash-Q4-00012-of-00028.gguf",
+            "Q4/Flash-Q4-00013-of-00028.gguf",
+            "Q4/Flash-Q4-00014-of-00028.gguf",
+            "Q4/Flash-Q4-00015-of-00028.gguf",
+            "Q4/Flash-Q4-00016-of-00028.gguf",
+            "Q4/Flash-Q4-00017-of-00028.gguf",
+            "Q4/Flash-Q4-00018-of-00028.gguf",
+            "Q4/Flash-Q4-00019-of-00028.gguf",
+            "Q4/Flash-Q4-00020-of-00028.gguf",
+            "Q4/Flash-Q4-00021-of-00028.gguf",
+            "Q4/Flash-Q4-00022-of-00028.gguf",
+            "Q4/Flash-Q4-00023-of-00028.gguf",
+            "Q4/Flash-Q4-00024-of-00028.gguf",
+            "Q4/Flash-Q4-00025-of-00028.gguf",
+            "Q4/Flash-Q4-00026-of-00028.gguf",
+            "Q4/Flash-Q4-00027-of-00028.gguf",
             "Q4/Flash-Q4-00028-of-00028.gguf",
         ];
         for (index, path) in FLASH.iter().enumerate() {
@@ -5679,15 +6042,24 @@ mod tests {
         }
         let mut llama = StubRepository::new("etemiz/Llama-3.1-405B-Inst-GGUF", Some("llama"));
         const LLAMA: [&str; 19] = [
-            "llama-3.1-405b-IQ1_M-00001-of-00019.gguf", "llama-3.1-405b-IQ1_M-00002-of-00019.gguf",
-            "llama-3.1-405b-IQ1_M-00003-of-00019.gguf", "llama-3.1-405b-IQ1_M-00004-of-00019.gguf",
-            "llama-3.1-405b-IQ1_M-00005-of-00019.gguf", "llama-3.1-405b-IQ1_M-00006-of-00019.gguf",
-            "llama-3.1-405b-IQ1_M-00007-of-00019.gguf", "llama-3.1-405b-IQ1_M-00008-of-00019.gguf",
-            "llama-3.1-405b-IQ1_M-00009-of-00019.gguf", "llama-3.1-405b-IQ1_M-00010-of-00019.gguf",
-            "llama-3.1-405b-IQ1_M-00011-of-00019.gguf", "llama-3.1-405b-IQ1_M-00012-of-00019.gguf",
-            "llama-3.1-405b-IQ1_M-00013-of-00019.gguf", "llama-3.1-405b-IQ1_M-00014-of-00019.gguf",
-            "llama-3.1-405b-IQ1_M-00015-of-00019.gguf", "llama-3.1-405b-IQ1_M-00016-of-00019.gguf",
-            "llama-3.1-405b-IQ1_M-00017-of-00019.gguf", "llama-3.1-405b-IQ1_M-00018-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00001-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00002-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00003-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00004-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00005-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00006-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00007-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00008-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00009-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00010-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00011-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00012-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00013-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00014-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00015-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00016-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00017-of-00019.gguf",
+            "llama-3.1-405b-IQ1_M-00018-of-00019.gguf",
             "llama-3.1-405b-IQ1_M-00019-of-00019.gguf",
         ];
         for (index, path) in LLAMA.iter().enumerate() {
@@ -5699,13 +6071,17 @@ mod tests {
         }
         let (endpoint, requests, _) = serve_repositories(vec![flash, llama]);
         let (_temporary, store) = stub_store(endpoint).await;
-        let results = search_all(&shape_discovery(&store, &["qwen4exp", "llama"], Vec::new())).await;
+        let results =
+            search_all(&shape_discovery(&store, &["qwen4exp", "llama"], Vec::new())).await;
         for (repository, architecture) in [
             ("AtomicChat/Qwen3.8-Flash-Next-GGUF", "qwen4exp"),
             ("etemiz/Llama-3.1-405B-Inst-GGUF", "llama"),
         ] {
             assert_eq!(results[repository].unsupported, Vec::new(), "{repository}");
-            assert_eq!(results[repository].architecture.as_deref(), Some(architecture));
+            assert_eq!(
+                results[repository].architecture.as_deref(),
+                Some(architecture)
+            );
         }
         assert_eq!(
             requests.load(std::sync::atomic::Ordering::SeqCst),
@@ -5728,15 +6104,20 @@ mod tests {
         );
         let header_length = header.len();
         let (endpoint, requests, sent) = serve_repositories(vec![
-            StubRepository::new("HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF", Some("qwen35"))
-                .file(
-                    "Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-IQ3_XS.gguf",
-                    header_length as u64,
-                    Some(header),
-                ),
+            StubRepository::new(
+                "HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF",
+                Some("qwen35"),
+            )
+            .file(
+                "Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-IQ3_XS.gguf",
+                header_length as u64,
+                Some(header),
+            ),
         ]);
         let (_temporary, store) = stub_store(endpoint).await;
-        let qwen: ModelId = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-Q4_K_XL.gguf".parse().unwrap();
+        let qwen: ModelId = "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-UD-Q4_K_XL.gguf"
+            .parse()
+            .unwrap();
         let catalog = vec![(qwen.clone(), catalog_fingerprint(fixture))];
         let variant = || async {
             search_all(&shape_discovery(&store, &["qwen35"], catalog.clone()))
@@ -5777,15 +6158,15 @@ mod tests {
                 && query.contains("search=")
                 && query.contains("sort=downloads")
                 && query.contains("direction=-1"))
-                .then(|| {
-                    serde_json::json!([
-                        result("unsupported/Llama-8B-GGUF", 'a', "deepseek4", 5_000),
-                        result("someone/Llama-8B-Uncensored-GGUF", 'b', "llama", 900),
-                        result("community/Llama-8B-GGUF", 'c', "llama", 100),
-                        result("other/Llama-8B-Instruct-GGUF", 'e', "llama", 70),
-                        result("bartowski/Meta_Llama-8B-GGUF", 'd', "llama", 50),
-                    ])
-                })
+            .then(|| {
+                serde_json::json!([
+                    result("unsupported/Llama-8B-GGUF", 'a', "deepseek4", 5_000),
+                    result("someone/Llama-8B-Uncensored-GGUF", 'b', "llama", 900),
+                    result("community/Llama-8B-GGUF", 'c', "llama", 100),
+                    result("other/Llama-8B-Instruct-GGUF", 'e', "llama", 70),
+                    result("bartowski/Meta_Llama-8B-GGUF", 'd', "llama", 50),
+                ])
+            })
         });
         let (_temporary, store) = stub_store(endpoint).await;
         let discovery = HuggingFaceDiscovery::new(

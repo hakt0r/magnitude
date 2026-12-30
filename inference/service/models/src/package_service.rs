@@ -13,8 +13,7 @@ use magnitude_service_contracts::models::{
 use magnitude_service_contracts::{
     ComponentRelationship, ComponentRole, ContentIdentity, ExternalOrigin, HubCacheOwner,
     InventoryError, InventoryModel, InventoryProperties, ModelAvailability, ModelComponent,
-    ModelLocation, ModelPreviewComponentSource, ModelPreviewSource, ModelSource,
-    ResolvedModel,
+    ModelLocation, ModelPreviewComponentSource, ModelPreviewSource, ModelSource, ResolvedModel,
 };
 use sha2::{Digest, Sha256};
 
@@ -160,7 +159,10 @@ fn ordered_weight_inspections(
         .map(|(_, shard_index, inspection)| (*shard_index, inspection))
         .collect::<Vec<_>>();
     weights.sort_by_key(|(shard_index, _)| *shard_index);
-    weights.into_iter().map(|(_, inspection)| inspection).collect()
+    weights
+        .into_iter()
+        .map(|(_, inspection)| inspection)
+        .collect()
 }
 
 fn intrinsic_target_identity(
@@ -176,8 +178,10 @@ fn intrinsic_target_identity(
         .filter_map(|inspection| inspection.body_weights.declared_file_type)
         .collect::<BTreeSet<_>>();
     let quality = crate::gguf::quantization_for_shards(weights.iter().copied()).0;
-    let complete =
-        !weights.is_empty() && model_ids.len() == 1 && declared_file_types.len() <= 1 && quality.is_some();
+    let complete = !weights.is_empty()
+        && model_ids.len() == 1
+        && declared_file_types.len() <= 1
+        && quality.is_some();
     if !complete {
         return (None, None);
     }
@@ -198,7 +202,11 @@ struct IntrinsicIdentity<'a> {
 
 impl std::fmt::Display for IntrinsicIdentity<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "({}, {}, {})", self.model, self.architecture, self.quality)
+        write!(
+            formatter,
+            "({}, {}, {})",
+            self.model, self.architecture, self.quality
+        )
     }
 }
 
@@ -326,6 +334,10 @@ fn package_relationship(
                 weights_file_id: ids_by_declared_path.get(model)?.clone(),
             })
         }
+        ComponentRelationship::AudioFor { audio, model } => Some(ModelFileRelationship::AudioFor {
+            audio_file_id: ids_by_declared_path.get(audio)?.clone(),
+            weights_file_id: ids_by_declared_path.get(model)?.clone(),
+        }),
         ComponentRelationship::MtpFor { mtp, model } => Some(ModelFileRelationship::MtpFor {
             mtp_file_id: ids_by_declared_path.get(mtp)?.clone(),
             weights_file_id: ids_by_declared_path.get(model)?.clone(),
@@ -422,6 +434,7 @@ fn package_from_resolved_with(
             role: match declared.role {
                 ComponentRole::Weights | ComponentRole::Shard => ModelFileRole::Weights,
                 ComponentRole::Projector => ModelFileRole::Projector,
+                ComponentRole::Audio => ModelFileRole::Audio,
                 ComponentRole::Draft => ModelFileRole::Draft,
                 ComponentRole::Mtp => ModelFileRole::Mtp,
                 ComponentRole::Auxiliary => ModelFileRole::Auxiliary,
@@ -462,7 +475,8 @@ fn package_from_resolved_with(
     }
     relationships.sort_by_key(|relationship| format!("{relationship:?}"));
     let weight_inspections = ordered_weight_inspections(&inspections);
-    let split_quantization = crate::gguf::quantization_for_shards(weight_inspections.iter().copied());
+    let split_quantization =
+        crate::gguf::quantization_for_shards(weight_inspections.iter().copied());
     let properties = package_properties(resolved, &inspections, split_quantization.clone());
     let id = canonical_package_id(&files, &relationships);
     let primary = weight_inspections.first().map(|inspection| {
@@ -577,6 +591,17 @@ fn package_validation_for(model: &InventoryModel, package: &ModelPackage) -> Pac
                         "a model package may contain at most one multimodal projector",
                     );
                 }
+            }
+            let audios = package
+                .files
+                .iter()
+                .filter(|file| file.role == ModelFileRole::Audio)
+                .count();
+            if audios > 1 {
+                return invalid_package_validation(
+                    "ambiguous_audio_components",
+                    "a model package may contain at most one audio encoder",
+                );
             }
             PackageValidation::Valid
         }
@@ -883,14 +908,13 @@ impl ManagedModelStore {
     }
 
     fn gguf_inspection_cache_key(path: &Path, content: &ContentIdentity) -> Option<String> {
-        let evidence =
-            serde_json::to_vec(&(
-                "gguf-inspection-v10",
-                crate::gguf::RULES,
-                content,
-                path.metadata().ok()?.len(),
-            ))
-                .ok()?;
+        let evidence = serde_json::to_vec(&(
+            "gguf-inspection-v10",
+            crate::gguf::RULES,
+            content,
+            path.metadata().ok()?.len(),
+        ))
+        .ok()?;
         Some(format!("gguf_inspection_{:x}", Sha256::digest(evidence)))
     }
 
@@ -1073,7 +1097,10 @@ impl ManagedModelStore {
     /// What acquiring `package` fetches. A catalog target whose exact weights are found in another
     /// app's location (and not hidden) is acquired as its projector package: the found weights are
     /// never copied into Magnitude's store, and the target is served composed of the two.
-    pub(crate) fn acquisition_package(&self, package: ModelPackage) -> Result<ModelPackage, InventoryError> {
+    pub(crate) fn acquisition_package(
+        &self,
+        package: ModelPackage,
+    ) -> Result<ModelPackage, InventoryError> {
         let Some(projector) = catalog_projector_package(&package) else {
             return Ok(package);
         };
@@ -1085,10 +1112,9 @@ impl ManagedModelStore {
         {
             return Ok(package);
         }
-        let records = self
-            .installed_packages
-            .read()
-            .map_err(|_| InventoryError::Internal("installed package snapshot lock poisoned".to_owned()))?;
+        let records = self.installed_packages.read().map_err(|_| {
+            InventoryError::Internal("installed package snapshot lock poisoned".to_owned())
+        })?;
         let installed = records
             .records
             .values()
@@ -1098,7 +1124,11 @@ impl ManagedModelStore {
                 && !self.hidden_occurrence(record)
                 && exact_target_weights(&package, &record.installed.package)
         });
-        Ok(if found && !installed { projector } else { package })
+        Ok(if found && !installed {
+            projector
+        } else {
+            package
+        })
     }
 
     /// The installation an acquisition of `package_id` already has. A hidden found copy is not
@@ -1337,6 +1367,9 @@ impl ManagedModelStore {
                                         },
                                     }));
                                 }
+                                ModelFileRole::Audio => {
+                                    magnitude_service_contracts::ModelPreviewComponentRole::Audio
+                                }
                                 ModelFileRole::Mtp => magnitude_service_contracts::ModelPreviewComponentRole::Mtp,
                                 ModelFileRole::Auxiliary => return None,
                                 ModelFileRole::Weights => return None,
@@ -1376,7 +1409,10 @@ impl ManagedModelStore {
     /// The readers' hold of Magnitude's files of `model`, as a resolution's guard: a removal of
     /// them, in this process or another, refuses at or waits for it while the resolution lives,
     /// and it is refused while a removal holds them.
-    async fn readers_guard(&self, model: &ResolvedModel) -> Result<Option<Box<dyn Send + Sync>>, InventoryError> {
+    async fn readers_guard(
+        &self,
+        model: &ResolvedModel,
+    ) -> Result<Option<Box<dyn Send + Sync>>, InventoryError> {
         Ok(self
             .readers
             .hold(&self.config.root, &model.model)
@@ -1457,7 +1493,11 @@ impl ManagedModelStore {
             .inspect_err(|error| {
                 tracing::warn!(?package_ids, %error, "installed model package removal failed");
             })?;
-        tracing::info!(?package_ids, freed_bytes, "removed installed model packages");
+        tracing::info!(
+            ?package_ids,
+            freed_bytes,
+            "removed installed model packages"
+        );
         Ok(freed_bytes)
     }
 }
@@ -1851,7 +1891,12 @@ mod tests {
             0,
             2,
             &[
-                ("per_layer_token_embd.weight", &[256, 2048], 20, 256 * 2048 / 32 * 18),
+                (
+                    "per_layer_token_embd.weight",
+                    &[256, 2048],
+                    20,
+                    256 * 2048 / 32 * 18,
+                ),
                 ("blk.0.ffn_up.weight", &[256, 512], 14, 512 * 210),
                 ("blk.0.ffn_down.weight", &[256, 512], 14, 512 * 210),
                 ("blk.1.ffn_up.weight", &[256, 64], 21, 64 * 110),
@@ -1877,7 +1922,9 @@ mod tests {
                 path: shard1_name.clone(),
                 role: ComponentRole::Shard,
                 size_bytes: shard1_bytes.len() as u64,
-                content: ContentIdentity::Sha256 { value: "1".repeat(64) },
+                content: ContentIdentity::Sha256 {
+                    value: "1".repeat(64),
+                },
                 shard_index: Some(1),
                 relationship: None,
             },
@@ -1885,7 +1932,9 @@ mod tests {
                 path: shard2_name.clone(),
                 role: ComponentRole::Shard,
                 size_bytes: shard2_bytes.len() as u64,
-                content: ContentIdentity::Sha256 { value: "2".repeat(64) },
+                content: ContentIdentity::Sha256 {
+                    value: "2".repeat(64),
+                },
                 shard_index: Some(2),
                 relationship: None,
             },
@@ -1896,7 +1945,9 @@ mod tests {
             root: model_dir.clone(),
             total_bytes: (shard1_bytes.len() + shard2_bytes.len()) as u64,
             components: components.clone(),
-            integrity: Integrity::Unverified { reason: "test".to_owned() },
+            integrity: Integrity::Unverified {
+                reason: "test".to_owned(),
+            },
         };
         let model = crate::inventory::build_model(
             InventoryEntryId("swift-iq3s".to_owned()),
@@ -1942,17 +1993,27 @@ mod tests {
             ],
             model,
         };
-        let validated = super::validated_package_from_resolved(&resolved).expect("validated package");
-        assert_eq!(validated.package.properties.quantization, "IQ3_S - 3.4375 bpw");
+        let validated =
+            super::validated_package_from_resolved(&resolved).expect("validated package");
+        assert_eq!(
+            validated.package.properties.quantization,
+            "IQ3_S - 3.4375 bpw"
+        );
         assert_eq!(validated.package.properties.quantization_name, "3-bit");
         assert_eq!(
-            validated.primary.as_ref().and_then(|p| p.quantization.as_deref()),
+            validated
+                .primary
+                .as_ref()
+                .and_then(|p| p.quantization.as_deref()),
             Some("IQ3_S - 3.4375 bpw")
         );
         assert_eq!(
             crate::candidate_files::version_label(
                 std::path::Path::new("Swift-IQ3_S-00001-of-00002.gguf"),
-                validated.primary.as_ref().and_then(|p| p.quantization.as_deref()),
+                validated
+                    .primary
+                    .as_ref()
+                    .and_then(|p| p.quantization.as_deref()),
             ),
             "IQ3_S"
         );

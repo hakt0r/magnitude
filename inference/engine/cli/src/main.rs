@@ -22,7 +22,7 @@ use magnitude_engine::telemetry::{DEFAULT_TRACES_ENDPOINT, Telemetry, log_to_std
 use magnitude_engine::worker::transport::worker_process_transport;
 use magnitude_engine::worker::{EngineClient, WorkerExit, serve_worker};
 use magnitude_executor::platform::{DeviceRequest, ReleaseRate};
-use magnitude_executor::{ExecutionPath, WeightBound, TuningSettings};
+use magnitude_executor::{ExecutionPath, TuningSettings, WeightBound};
 use magnitude_serving::engine::{EngineHost, EngineInvocation};
 use magnitude_serving::{
     BoundInvocation, HostChat, LoadProgress, ModelInvocation, ModelLookup, ModelUnavailable,
@@ -38,6 +38,7 @@ struct Options {
     target_shards: Vec<PathBuf>,
     projector: ProjectorSelection,
     draft: Option<PathBuf>,
+    audio: Option<PathBuf>,
     host: String,
     port: u16,
     served_model: String,
@@ -59,7 +60,7 @@ struct Options {
 }
 
 const USAGE: &str = "magnitude-engine --model TARGET.gguf [--projector PROJECTOR.gguf | --no-projector] \
-[--draft DRAFT.gguf] [--host ADDR] [--port N] [--served-model NAME] [--context-tokens N] \
+[--draft DRAFT.gguf] [--audio AUDIO.gguf] [--host ADDR] [--port N] [--served-model NAME] [--context-tokens N] \
 [--output-capacity N] [--prefill-tokens N] [--method auto|plain|mtp|dflash|dspark|dflash2|lilicorr] [--mtp-proposals N] [--draft-budget JSON|adaptive] \
 [--kv-codec dense|affine-k8v4] [--numerical-profile JSON_FILE] [--lookahead on|off] [--weight-cap BYTES | --device-room BYTES] [--telemetry URL] \
 [--device auto|metal|cuda|vulkan|cpu|SELECTOR] [--cache-dir DIR] \
@@ -105,6 +106,7 @@ fn parse() -> Result<Options, String> {
     let mut target_shards = Vec::new();
     let mut projector = ProjectorSelection::Discover;
     let mut draft = None;
+    let mut audio = None;
     let mut host = "127.0.0.1".to_owned();
     let mut port = 8080;
     let mut served_model = None;
@@ -132,6 +134,7 @@ fn parse() -> Result<Options, String> {
             }
             "--no-projector" => projector = ProjectorSelection::Disabled,
             "--draft" => draft = Some(PathBuf::from(value(&flag, &mut args)?)),
+            "--audio" => audio = Some(PathBuf::from(value(&flag, &mut args)?)),
             "--host" => host = value(&flag, &mut args)?,
             "--port" => port = number(&flag, &mut args)?,
             "--served-model" => served_model = Some(value(&flag, &mut args)?),
@@ -158,11 +161,16 @@ fn parse() -> Result<Options, String> {
             "--kv-codec" => kv_codec = Some(value(&flag, &mut args)?.parse()?),
             "--numerical-profile" => {
                 let path = value(&flag, &mut args)?;
-                numerical_profile = Some(magnitude_executor::NumericalProfile::read(path.as_ref())?);
+                numerical_profile =
+                    Some(magnitude_executor::NumericalProfile::read(path.as_ref())?);
             }
             "--lookahead" => lookahead = switch(&flag, &value(&flag, &mut args)?)?,
-            "--weight-cap" => weight_bound = bound(weight_bound, WeightBound::Cap(number(&flag, &mut args)?))?,
-            "--device-room" => weight_bound = bound(weight_bound, WeightBound::Room(number(&flag, &mut args)?))?,
+            "--weight-cap" => {
+                weight_bound = bound(weight_bound, WeightBound::Cap(number(&flag, &mut args)?))?
+            }
+            "--device-room" => {
+                weight_bound = bound(weight_bound, WeightBound::Room(number(&flag, &mut args)?))?
+            }
             "--telemetry" => telemetry_endpoint = value(&flag, &mut args)?,
             "--device" => {
                 device = value(&flag, &mut args)?
@@ -203,6 +211,7 @@ fn parse() -> Result<Options, String> {
         target_shards,
         projector,
         draft,
+        audio,
         host,
         port,
         served_model,
@@ -238,8 +247,10 @@ impl ServedModels for Standalone {
     ) -> BoxFuture<'_, Result<BoundInvocation, ServingError>> {
         let model = model.map(str::to_owned);
         Box::pin(async move {
-            let invocation = self.engine.resolve_inference(model.as_deref()).map_err(|error| {
-                match error {
+            let invocation = self
+                .engine
+                .resolve_inference(model.as_deref())
+                .map_err(|error| match error {
                     magnitude_engine::invocation::InvocationError::UnknownModel { model } => {
                         ServingError::Model(ModelUnavailable::NotFound(format!(
                             "Model '{model}' is not served. Available model: '{}'.",
@@ -247,8 +258,7 @@ impl ServedModels for Standalone {
                         )))
                     }
                     other => ServingError::from(other),
-                }
-            })?;
+                })?;
             Ok(BoundInvocation {
                 model: self.engine.name().to_owned(),
                 invocation: Box::new(EngineInvocation::new(invocation, self.limits))
@@ -269,9 +279,11 @@ impl ServedModels for Standalone {
                 if model == self.engine.name() {
                     self.engine.resolve_inference(Some(model))
                 } else {
-                    Err(magnitude_engine::invocation::InvocationError::UnknownModel {
-                        model: model.to_owned(),
-                    })
+                    Err(
+                        magnitude_engine::invocation::InvocationError::UnknownModel {
+                            model: model.to_owned(),
+                        },
+                    )
                 }
             }
         }
@@ -399,7 +411,11 @@ fn run() -> Result<(), String> {
     }
     // The machine's figures live in the kernel cache, keyed by its host.
     let topology = match &options.kernel_cache {
-        Some(_) => Some(seismic::Devices::discover(&[]).map_err(|error| error.to_string())?.topology()),
+        Some(_) => Some(
+            seismic::Devices::discover(&[])
+                .map_err(|error| error.to_string())?
+                .topology(),
+        ),
         None => None,
     };
     let release = ReleaseRate::of_machine(options.kernel_cache.as_deref().zip(topology.as_deref()));
@@ -408,6 +424,7 @@ fn run() -> Result<(), String> {
             target_shards: options.target_shards,
             projector: options.projector,
             draft: options.draft,
+            audio: options.audio,
         },
         model: ModelPolicy {
             draft_policy: options.draft_policy,

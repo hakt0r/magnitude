@@ -1143,7 +1143,8 @@ impl Ledger {
             let yielding = move |ck: CacheKind| {
                 matches!(ck, CacheKind::Spare | CacheKind::GraphSlots | CacheKind::Table)
                     || (allow_bank && ck == CacheKind::Bank)
-                    || (is_group_class && matches!(ck, CacheKind::Prefix | CacheKind::Vision))
+                    || (is_group_class
+                        && matches!(ck, CacheKind::Prefix | CacheKind::Vision | CacheKind::Audio))
             };
             let hard_budget = if allow_bank {
                 estimate.budget()
@@ -1325,7 +1326,8 @@ impl Ledger {
         let yielding = move |ck: CacheKind| {
             matches!(ck, CacheKind::Spare | CacheKind::GraphSlots | CacheKind::Table)
                 || (allow_bank && ck == CacheKind::Bank)
-                || (is_group_class && matches!(ck, CacheKind::Prefix | CacheKind::Vision))
+                || (is_group_class
+                    && matches!(ck, CacheKind::Prefix | CacheKind::Vision | CacheKind::Audio))
         };
         self.reclaim_until(ReliefBoundary::Idle, |state, exhausted, reclaimed, boundary| {
             let read = state.reading(&self.store.identity, None);

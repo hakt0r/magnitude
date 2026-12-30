@@ -11,7 +11,8 @@ use magnitude_artifacts::{
     gguf::{Encoding, TensorDescriptor},
 };
 use magnitude_family_contracts::{
-    ActivationDType, BlockElement, BlockScale, HeadComponent, HeadHistory, ImportTransform,
+    ActivationDType, AudioDescription, BlockElement, BlockScale, HeadComponent, HeadHistory,
+    ImportTransform,
     LinearPart, ModelDefinition, ProgressiveCodeDepth, ProgressivePlane, RowRounding, ScaleCodes,
     ScaledActivations, VisionDescription, VisionWeight, WeightDescriptor, WeightKind, WeightRole,
     WeightScope,
@@ -2642,6 +2643,7 @@ enum WeightSlot {
     Target(usize),
     Head(usize),
     Vision(usize),
+    Audio(usize),
 }
 
 /// Planned weights and head-specific facts for a selected drafter component.
@@ -2661,6 +2663,8 @@ pub struct ModelLoadPlan {
     pub(super) target: Vec<WeightPlan>,
     pub(super) head: Option<HeadWeightsPlan>,
     pub(super) vision: Option<Vec<WeightPlan>>,
+    /// The selected audio encoder component's weights.
+    pub(super) audio: Option<Vec<WeightPlan>>,
     /// The target's host-resident gathered tables.
     pub(super) host_tables: Vec<HostTablePlan>,
     /// The lossless readout views a scope may be stored as. They are not
@@ -2739,6 +2743,7 @@ impl ModelLoadPlan {
             target,
             head: None,
             vision: None,
+            audio: None,
             host_tables: Vec::new(),
             readout_candidates: Vec::new(),
             readout_choices: Vec::new(),
@@ -2997,7 +3002,7 @@ impl ModelLoadPlan {
 
     /// Physical weight demand by component, with tied storage owned by its
     /// first component, exactly as the resident byte total.
-    pub fn weight_demands(&self) -> Result<[ClaimDemand; 3], String> {
+    pub fn weight_demands(&self) -> Result<[ClaimDemand; 4], String> {
         weight_demands_by_component(self)
     }
 
@@ -3073,8 +3078,8 @@ impl ModelLoadPlan {
                 .checked_add(demand.shared)
         };
         let overflow = || "resident weight byte count overflow".to_owned();
-        let [target, head, vision] = self.weight_demands()?;
-        [target, head, vision]
+        let [target, head, vision, audio] = self.weight_demands()?;
+        [target, head, vision, audio]
             .into_iter()
             .try_fold(self.host_tier_bytes()?, |acc, demand| {
                 acc.checked_add(total(demand)?)
@@ -3090,8 +3095,8 @@ impl ModelLoadPlan {
     /// share the unified store.
     pub fn device_weight_bytes(&self, split_host: bool) -> Result<u64, String> {
         let overflow = || "resident device weight byte count overflow".to_owned();
-        let [target, head, vision] = self.weight_demands()?;
-        [target, head, vision]
+        let [target, head, vision, audio] = self.weight_demands()?;
+        [target, head, vision, audio]
             .into_iter()
             .try_fold(0u64, |acc, demand| {
                 let bytes = if split_host {
@@ -3120,10 +3125,16 @@ impl ModelLoadPlan {
         let capacity = self.target.len()
             + self.head().map_or(0, <[WeightPlan]>::len)
             + self.vision.as_ref().map_or(0, Vec::len)
+            + self.audio.as_ref().map_or(0, Vec::len)
             + self.host_tables.len();
         let mut counted = fx_set_with_capacity::<(ArtifactComponent, StoredExtent<'_>)>(capacity);
         let mut stored = 0u64;
-        let weights = [self.target.as_slice(), self.head().unwrap_or_default(), self.vision.as_deref().unwrap_or_default()];
+        let weights = [
+            self.target.as_slice(),
+            self.head().unwrap_or_default(),
+            self.vision.as_deref().unwrap_or_default(),
+            self.audio.as_deref().unwrap_or_default(),
+        ];
         for weight in weights.into_iter().flatten() {
             if record_stored_extent(&mut counted, weight.component, &weight.descriptor) {
                 let bytes = weight.stored_extent_bytes()?;
@@ -3168,7 +3179,7 @@ impl ModelLoadPlan {
             demand.device.checked_add(demand.upload)?.checked_add(demand.shared)
         };
         let overflow = || "resident weight byte count overflow".to_owned();
-        let [target, head, vision] = self.weight_demands()?;
+        let [target, head, vision, audio] = self.weight_demands()?;
         let bank = match &self.bank {
             Some(bank) => bank.charges()?.into_iter().map(|(owner, demand)| Some((owner, total(demand)?))).collect::<Option<Vec<_>>>().ok_or_else(overflow)?,
             None => Vec::new(),
@@ -3179,6 +3190,7 @@ impl ModelLoadPlan {
             ("target weights beside the bank", target),
             ("head weights", total(head).ok_or_else(overflow)?),
             ("vision weights", total(vision).ok_or_else(overflow)?),
+            ("audio weights", total(audio).ok_or_else(overflow)?),
         ];
         owners.extend(bank);
         owners.push(("host tier slots", self.host_tier_bytes()?));
@@ -3295,6 +3307,11 @@ impl ModelLoadPlan {
         Ok(self.weight_demands()?[2])
     }
 
+    /// The audio encoder component's weights as its import claims them.
+    pub fn audio_weight_demand(&self) -> Result<ClaimDemand, String> {
+        Ok(self.weight_demands()?[3])
+    }
+
     /// The non-banked target weights imported by `load_target_without_bank`
     /// while the transient `upload_window` is held: excludes the expert bank's
     /// `storage_demand()` (minus absent granules) and `host_tier_bytes()`, both
@@ -3366,6 +3383,24 @@ impl ModelLoadPlan {
         )
         .peak_bytes()
     }
+
+    /// Peak upload allocation while importing the lazy audio encoder
+    /// (excluding weights whose physical storage is already imported with the
+    /// target).
+    pub fn audio_upload_peak_bytes(&self) -> u64 {
+        let target_storage: FxHashSet<_> = self
+            .target
+            .iter()
+            .map(WeightPlan::storage_identity)
+            .collect();
+        super::ImportPlan::new(
+            self.audio
+                .iter()
+                .flatten()
+                .filter(|weight| !target_storage.contains(&weight.storage_identity())),
+        )
+        .peak_bytes()
+    }
 }
 
 /// The elements of a tensor of `extents`; `None` beyond `u64`.
@@ -3377,15 +3412,20 @@ pub(crate) fn elements(extents: &[u64]) -> Option<u64> {
 
 /// Each component's weight bytes in the device's allocation domain: all its
 /// storage but a linked host tier's records, which lie in host storage.
-pub(super) fn weight_bytes_by_component(load: &ModelLoadPlan) -> Result<[u64; 3], String> {
-    let [target, head, vision] = load.weight_demands()?;
+pub(super) fn weight_bytes_by_component(load: &ModelLoadPlan) -> Result<[u64; 4], String> {
+    let [target, head, vision, audio] = load.weight_demands()?;
     let bytes = |demand: ClaimDemand| {
         demand
             .checked_bytes()
             .and_then(|bytes| bytes.checked_sub(demand.host))
             .ok_or_else(|| "resident weight byte count overflow".to_owned())
     };
-    Ok([bytes(target)?, bytes(head)?, bytes(vision)?])
+    Ok([
+        bytes(target)?,
+        bytes(head)?,
+        bytes(vision)?,
+        bytes(audio)?,
+    ])
 }
 
 /// Visit each weight of `load` whose storage it holds, once (tied roles share
@@ -3397,7 +3437,8 @@ fn visit_weight_storages(
 ) -> Result<(), String> {
     let capacity = load.target.len()
         + load.head().map_or(0, <[WeightPlan]>::len)
-        + load.vision.as_ref().map_or(0, Vec::len);
+        + load.vision.as_ref().map_or(0, Vec::len)
+        + load.audio.as_ref().map_or(0, Vec::len);
     // Map each distinct `ArtifactComponent` (at most 3 in a load) to a small
     // integer so `seen` does not hash or store 32-byte identities per weight.
     let mut fixed_components: [Option<ArtifactComponent>; 4] = [None; 4];
@@ -3425,6 +3466,7 @@ fn visit_weight_storages(
         load.target.as_slice(),
         load.head().unwrap_or_default(),
         load.vision.as_deref().unwrap_or_default(),
+        load.audio.as_deref().unwrap_or_default(),
     ]
     .into_iter()
     .enumerate()
@@ -3458,8 +3500,8 @@ fn visit_weight_storages(
     Ok(())
 }
 
-fn weight_demands_by_component(load: &ModelLoadPlan) -> Result<[ClaimDemand; 3], String> {
-    let mut demands = [ClaimDemand::default(); 3];
+fn weight_demands_by_component(load: &ModelLoadPlan) -> Result<[ClaimDemand; 4], String> {
+    let mut demands = [ClaimDemand::default(); 4];
     visit_weight_storages(load, |index, weight| {
         let demand = if weight.banked().is_some() {
             // The bank's `storage_demand()` is the single owner of all banked
@@ -3532,10 +3574,15 @@ impl ModelLoadPlan {
         self.vision.as_deref()
     }
 
+    pub fn audio(&self) -> Option<&[WeightPlan]> {
+        self.audio.as_deref()
+    }
+
     pub(super) fn rebuild_role_index(&mut self) {
         let capacity = self.target.len()
             + self.head().map_or(0, <[WeightPlan]>::len)
-            + self.vision.as_ref().map_or(0, Vec::len);
+            + self.vision.as_ref().map_or(0, Vec::len)
+            + self.audio.as_ref().map_or(0, Vec::len);
         let mut index = fx_map_with_capacity(capacity);
         for (i, weight) in self.target.iter().enumerate() {
             index.entry(weight.role).or_insert(WeightSlot::Target(i));
@@ -3548,6 +3595,11 @@ impl ModelLoadPlan {
         if let Some(vision) = &self.vision {
             for (i, weight) in vision.iter().enumerate() {
                 index.entry(weight.role).or_insert(WeightSlot::Vision(i));
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for (i, weight) in audio.iter().enumerate() {
+                index.entry(weight.role).or_insert(WeightSlot::Audio(i));
             }
         }
         self.role_index = index;
@@ -3572,6 +3624,7 @@ impl ModelLoadPlan {
             WeightSlot::Target(index) => self.target.get(index),
             WeightSlot::Head(index) => self.head()?.get(index),
             WeightSlot::Vision(index) => self.vision.as_deref()?.get(index),
+            WeightSlot::Audio(index) => self.audio.as_deref()?.get(index),
         }
     }
 
@@ -3579,7 +3632,7 @@ impl ModelLoadPlan {
     pub(super) fn target_weight(&self, role: WeightRole) -> Option<&WeightPlan> {
         match *self.role_index.get(&role)? {
             WeightSlot::Target(index) => self.target.get(index),
-            WeightSlot::Head(_) | WeightSlot::Vision(_) => None,
+            WeightSlot::Head(_) | WeightSlot::Vision(_) | WeightSlot::Audio(_) => None,
         }
     }
 
@@ -3587,7 +3640,7 @@ impl ModelLoadPlan {
     pub(super) fn target_weight_mut(&mut self, role: WeightRole) -> Option<&mut WeightPlan> {
         match *self.role_index.get(&role)? {
             WeightSlot::Target(index) => self.target.get_mut(index),
-            WeightSlot::Head(_) | WeightSlot::Vision(_) => None,
+            WeightSlot::Head(_) | WeightSlot::Vision(_) | WeightSlot::Audio(_) => None,
         }
     }
 
@@ -3595,7 +3648,7 @@ impl ModelLoadPlan {
     pub(super) fn head_weight(&self, role: WeightRole) -> Option<&WeightPlan> {
         match *self.role_index.get(&role)? {
             WeightSlot::Head(index) => self.head()?.get(index),
-            WeightSlot::Target(_) | WeightSlot::Vision(_) => None,
+            WeightSlot::Target(_) | WeightSlot::Vision(_) | WeightSlot::Audio(_) => None,
         }
     }
 
@@ -3603,7 +3656,7 @@ impl ModelLoadPlan {
     pub(super) fn head_weight_mut(&mut self, role: WeightRole) -> Option<&mut WeightPlan> {
         match *self.role_index.get(&role)? {
             WeightSlot::Head(index) => self.head.as_mut()?.weights.get_mut(index),
-            WeightSlot::Target(_) | WeightSlot::Vision(_) => None,
+            WeightSlot::Target(_) | WeightSlot::Vision(_) | WeightSlot::Audio(_) => None,
         }
     }
 
@@ -3613,6 +3666,7 @@ impl ModelLoadPlan {
             target: Vec::new(),
             head: None,
             vision: Some(vision),
+            audio: None,
             host_tables: Vec::new(),
             readout_candidates: Vec::new(),
             readout_choices: Vec::new(),
@@ -3697,12 +3751,14 @@ impl ModelLoadPlan {
             .head()
             .map(|head| combine_planned(head, &self.unplaced_output, true));
         let vision = self.vision.as_deref();
+        let audio = self.audio.as_deref();
         let _guard = ProgramPlanLookupGuard::enter(self, &target, head.as_deref(), vision);
         super::programs::derive_program_plan(
             definition,
             &target,
             head.as_deref(),
             vision,
+            audio,
             &self.host_tables,
             &self.readout_choices,
             self.bank.as_ref(),
@@ -3735,6 +3791,10 @@ impl ModelLoadPlan {
                 .draft
                 .as_ref()
                 .map(|draft| (draft.identity, draft.tensors.as_slice())),
+            manifest
+                .audio
+                .as_ref()
+                .map(|audio| (audio.identity, audio.tensors.as_slice())),
             definition,
             selection,
             layout,
@@ -3773,6 +3833,10 @@ impl ModelLoadPlan {
                 .draft
                 .as_ref()
                 .map(|draft| (draft.identity, draft.tensors.as_slice())),
+            manifest
+                .audio
+                .as_ref()
+                .map(|audio| (audio.identity, audio.tensors.as_slice())),
             definition,
             selection,
             layout,
@@ -3787,6 +3851,7 @@ impl ModelLoadPlan {
         target_tensors: &[TensorDescriptor],
         projector: Option<(ArtifactIdentity, &[TensorDescriptor])>,
         draft: Option<(ArtifactIdentity, &[TensorDescriptor])>,
+        audio: Option<(ArtifactIdentity, &[TensorDescriptor])>,
         definition: &ModelDefinition,
         selection: ComponentSelection,
         layout: Layout,
@@ -4040,9 +4105,23 @@ impl ModelLoadPlan {
                 plan_vision(projector_tensors, component, vision, layout)
             })
             .transpose()?;
+        let audio = definition
+            .audio
+            .as_deref()
+            .map(|description| {
+                let (audio_identity, audio_tensors) =
+                    audio.ok_or("audio definition requires an audio component")?;
+                let component = ArtifactComponent {
+                    kind: ArtifactComponentKind::Audio,
+                    identity: audio_identity,
+                };
+                plan_audio(audio_tensors, component, description, layout)
+            })
+            .transpose()?;
         let capacity = target.len()
             + head.as_ref().map_or(0, |head| head.weights.len())
-            + vision.as_ref().map_or(0, Vec::len);
+            + vision.as_ref().map_or(0, Vec::len)
+            + audio.as_ref().map_or(0, Vec::len);
         let mut role_index = fx_map_with_capacity(capacity);
         let dup_err = |plan: &WeightPlan| {
             format!(
@@ -4102,11 +4181,32 @@ impl ModelLoadPlan {
                 }
             }
         }
+        if let Some(audio) = &audio {
+            for (i, plan) in audio.iter().enumerate() {
+                match role_index.entry(plan.role) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(WeightSlot::Audio(i));
+                    }
+                    std::collections::hash_map::Entry::Occupied(_) => {
+                        if target
+                            .iter()
+                            .chain(head.as_ref().map_or(&[][..], |head| head.weights.as_slice()))
+                            .chain(vision.as_deref().unwrap_or_default())
+                            .chain(&audio[..i])
+                            .any(|prev| prev.component == plan.component && prev.role == plan.role)
+                        {
+                            return Err(dup_err(plan));
+                        }
+                    }
+                }
+            }
+        }
 
         let load = Self {
             target,
             head,
             vision,
+            audio,
             host_tables,
             readout_candidates: Vec::new(),
             readout_choices: Vec::new(),
@@ -4435,7 +4535,8 @@ impl ModelLoadPlan {
     pub fn non_bank_device_allocations(&self) -> Result<Vec<(usize, u64)>, String> {
         let capacity = self.target.len()
             + self.head().map_or(0, <[WeightPlan]>::len)
-            + self.vision.as_ref().map_or(0, Vec::len);
+            + self.vision.as_ref().map_or(0, Vec::len)
+            + self.audio.as_ref().map_or(0, Vec::len);
         let mut allocations = Vec::with_capacity(capacity * 2);
         visit_weight_storages(self, |owner, weight| {
             for bytes in self.weight_device_allocation_sizes(weight)? {
@@ -4480,7 +4581,8 @@ impl ModelLoadPlan {
         largest = largest
             .max(self.target_staging_peak_bytes())
             .max(self.head_upload_peak_bytes())
-            .max(self.vision_upload_peak_bytes());
+            .max(self.vision_upload_peak_bytes())
+            .max(self.audio_upload_peak_bytes());
         Ok(largest)
     }
 
@@ -4689,6 +4791,7 @@ impl ModelLoadPlan {
             .iter()
             .chain(self.head().into_iter().flatten())
             .chain(self.vision.iter().flatten())
+            .chain(self.audio.iter().flatten())
     }
 
     /// Whether its steps that read selected tokens notify the host of them
@@ -4731,7 +4834,8 @@ impl ModelLoadPlan {
             .target
             .iter_mut()
             .chain(self.head.iter_mut().flat_map(|head| head.weights.iter_mut()))
-            .chain(self.vision.iter_mut().flatten());
+            .chain(self.vision.iter_mut().flatten())
+            .chain(self.audio.iter_mut().flatten());
         for weight in weights {
             if let Holding::Streamed(StreamedRows { fill: TableFill::Imported(flights), .. }) = &mut weight.holding {
                 flights.fronts = fronts;
@@ -5518,7 +5622,7 @@ fn push_weight(
     let stored_dense = source.dtype();
     let fixed_dense = operators::is_fixed_dense_weight(kind, descriptor);
     let dense_resident = match (role.kind, stored_dense) {
-        (WeightKind::Vision(_), Some(dtype)) if !fixed_dense => dtype,
+        (WeightKind::Vision(_) | WeightKind::Audio(_), Some(dtype)) if !fixed_dense => dtype,
         _ => operators::resident_dtype_for(kind, descriptor, form.activation),
     };
     // Quantized vision linear weights stay packed in the backend's native
@@ -5571,7 +5675,7 @@ fn push_weight(
     } else if let Some(packed) = packed_vision_linear {
         (source, packed)
     } else if stored_dense.is_none()
-        && (fixed_dense || matches!(role.kind, WeightKind::Vision(_)))
+        && (fixed_dense || matches!(role.kind, WeightKind::Vision(_) | WeightKind::Audio(_)))
     {
         if value_packets(source).is_none() {
             return Err(format!(
@@ -6154,6 +6258,26 @@ fn plan_vision(
     let index = TensorIndex::new(inventory);
     let mut out = Vec::new();
     for (role, descriptor) in vision.weights() {
+        push_weight(
+            &mut out, &index, component, role.scope, role.kind, descriptor, form,
+        )?;
+    }
+    Ok(out)
+}
+
+fn plan_audio(
+    inventory: &[TensorDescriptor],
+    component: ArtifactComponent,
+    audio: &AudioDescription,
+    layout: Layout,
+) -> Result<Vec<WeightPlan>, String> {
+    let form = ResidentForm {
+        activation: activation_dtype(audio.activation_dtype),
+        layout,
+    };
+    let index = TensorIndex::new(inventory);
+    let mut out = Vec::new();
+    for (role, descriptor) in audio.weights() {
         push_weight(
             &mut out, &index, component, role.scope, role.kind, descriptor, form,
         )?;
@@ -8562,6 +8686,7 @@ mod draft_path_floor_tests {
             target: vec![table, tied],
             head: None,
             vision: None,
+            audio: None,
             host_tables: Vec::new(),
             readout_candidates: Vec::new(),
             readout_choices: Vec::new(),
@@ -8652,6 +8777,7 @@ mod draft_path_floor_tests {
                 residual_conditioning: None,
             }),
             vision: Some(vec![vision_table]),
+            audio: None,
             host_tables: Vec::new(),
             readout_candidates: Vec::new(),
             readout_choices: Vec::new(),

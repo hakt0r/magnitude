@@ -306,7 +306,10 @@ fn projector() -> Directory {
         scalar("clip.vision.spatial_merge_size", Scalar::Unsigned(2)),
         scalar("clip.vision.image_size", Scalar::Unsigned(4)),
         // Features of the decoder's width (`embedding_length`).
-        scalar("clip.vision.projection_dim", Scalar::Unsigned(PROJECTOR_WIDTH)),
+        scalar(
+            "clip.vision.projection_dim",
+            Scalar::Unsigned(PROJECTOR_WIDTH),
+        ),
         scalar(
             "clip.vision.attention.layer_norm_epsilon",
             Scalar::Float(1e-6),
@@ -519,7 +522,9 @@ fn declared_prediction_blocks_with_no_stored_tensor_leave_the_decoder_headless()
         let mut directory = mtp_directory();
         directory.tensors.retain(|tensor| {
             !tensor.name.starts_with("blk.2.")
-                || kept.iter().any(|name| tensor.name == format!("blk.2.{name}"))
+                || kept
+                    .iter()
+                    .any(|name| tensor.name == format!("blk.2.{name}"))
         });
         directory.metadata.push(Metadata {
             name: "qwen35.attention.recurrent_layers".into(),
@@ -686,7 +691,10 @@ fn projector_description_validates_roles_and_fused_qkv_ranges() {
     }
     let refused = inspect_components(&derived, Some(&narrow), identity).unwrap_err();
     assert!(
-        matches!(refused.reasons.as_slice(), [magnitude_artifacts::UnsupportedReason::TargetMismatch { .. }]),
+        matches!(
+            refused.reasons.as_slice(),
+            [magnitude_artifacts::UnsupportedReason::TargetMismatch { .. }]
+        ),
         "{refused:?}"
     );
 
@@ -1259,11 +1267,20 @@ fn qwen_adapter_mixed_image_and_literal_markers_and_malformed_layouts() {
     };
     assert_eq!((span.start, span.end), (5, 9));
     // Literal markers before and after remain untouched as ordinary text tokens.
-    assert_eq!(&prepared.tokens()[0..4], &[VISION_START, IMAGE_PAD, VISION_END, TokenId(5)]);
-    assert_eq!(&prepared.tokens()[10..14], &[TokenId(6), VISION_START, IMAGE_PAD, VISION_END]);
+    assert_eq!(
+        &prepared.tokens()[0..4],
+        &[VISION_START, IMAGE_PAD, VISION_END, TokenId(5)]
+    );
+    assert_eq!(
+        &prepared.tokens()[10..14],
+        &[TokenId(6), VISION_START, IMAGE_PAD, VISION_END]
+    );
     // Coordinates: 0..4 linear (0..4), VISION_START at 4 -> [4,4,4], 4 image cells at base=5
     // (next rotary = 5 + 2 = 7), VISION_END at 9 -> [7,7,7], trailing 4 tokens -> 8,9,10,11.
-    assert_eq!(prepared.coordinates()[0..5], [[0; 3], [1; 3], [2; 3], [3; 3], [4; 3]]);
+    assert_eq!(
+        prepared.coordinates()[0..5],
+        [[0; 3], [1; 3], [2; 3], [3; 3], [4; 3]]
+    );
     assert_eq!(
         prepared.coordinates()[5..9],
         [[5, 5, 5], [5, 5, 6], [5, 6, 5], [5, 6, 6]]
@@ -1288,7 +1305,9 @@ fn qwen_adapter_mixed_image_and_literal_markers_and_malformed_layouts() {
     )
     .unwrap();
     assert_eq!(
-        adapter.prepare(&model, slot_without_media, &[]).unwrap_err(),
+        adapter
+            .prepare(&model, slot_without_media, &[])
+            .unwrap_err(),
         InputPreparationError::InputAlignment
     );
     // 2. media present with 0 media_slots (even if placeholder tokens exist in text)
@@ -1390,9 +1409,18 @@ fn sequential_image_input_mixed_image_and_literal_markers_and_malformed_layouts(
         panic!("one span");
     };
     assert_eq!((span.start, span.end), (4, 8));
-    assert_eq!(&prepared.tokens()[0..3], &[VISION_START, IMAGE_PAD, VISION_END]);
-    assert_eq!(&prepared.tokens()[9..12], &[VISION_START, IMAGE_PAD, VISION_END]);
-    assert_eq!(prepared.source_boundaries(), &[0, 1, 2, 3, 4, 8, 9, 10, 11, 12]);
+    assert_eq!(
+        &prepared.tokens()[0..3],
+        &[VISION_START, IMAGE_PAD, VISION_END]
+    );
+    assert_eq!(
+        &prepared.tokens()[9..12],
+        &[VISION_START, IMAGE_PAD, VISION_END]
+    );
+    assert_eq!(
+        prepared.source_boundaries(),
+        &[0, 1, 2, 3, 4, 8, 9, 10, 11, 12]
+    );
 
     // Malformed: slot without media, media without slot, bad tokens inside slot
     assert_eq!(
@@ -1483,13 +1511,21 @@ fn minicpm_canvas_input_mixed_image_and_literal_markers_and_malformed_layouts() 
     let media = PreparedMedia::new(
         processor.identity().into(),
         vec![
-            PreparedTensor::new("pixel_values".into(), DType::F32, vec![16, 24], vec![0; 16 * 24 * 4])
-                .unwrap(),
+            PreparedTensor::new(
+                "pixel_values".into(),
+                DType::F32,
+                vec![16, 24],
+                vec![0; 16 * 24 * 4],
+            )
+            .unwrap(),
             PreparedTensor::new(
                 "image_grid_thw".into(),
                 DType::I64,
                 vec![1, 3],
-                [1i64, 4, 4].into_iter().flat_map(i64::to_le_bytes).collect(),
+                [1i64, 4, 4]
+                    .into_iter()
+                    .flat_map(i64::to_le_bytes)
+                    .collect(),
             )
             .unwrap(),
             PreparedTensor::new(
@@ -1568,19 +1604,121 @@ fn audio_component_is_optional_and_must_match_the_decoder_width() {
         ..Default::default()
     };
     let audio = common::audio_header(&spec);
-    let definition = inspect_components_with(&target, None, Some(&audio), identity.clone()).unwrap();
+    let definition =
+        inspect_components_with(&target, None, Some(&audio), identity.clone()).unwrap();
     assert_eq!(definition.audio.as_ref().unwrap().blocks.len(), 1);
     assert_eq!(
         definition.audio.as_ref().unwrap().output_hidden,
         definition.decoder.hidden
     );
-    assert!(inspect_components_with(&target, None, None, identity.clone())
-        .unwrap()
-        .audio
-        .is_none());
+    assert!(
+        inspect_components_with(&target, None, None, identity.clone())
+            .unwrap()
+            .audio
+            .is_none()
+    );
     let wrong = common::audio_header(&common::AudioSpec {
         output_hidden: 16,
         ..spec
     });
     assert!(inspect_components_with(&target, None, Some(&wrong), identity).is_err());
+}
+
+#[test]
+fn audio_placeholder_expands_to_the_pooled_feature_rows() {
+    use magnitude_artifacts::{
+        AudioProcessor,
+        media::{DType, PreparedMedia, PreparedTensor},
+    };
+    use magnitude_family_contracts::{FamilyError, MarkerTokens, TokenPlan};
+
+    let target = directory(false);
+    let identity = PackageIdentity {
+        target: ArtifactIdentity([0; 32]),
+        projector: None,
+    };
+    let spec = common::AudioSpec {
+        hidden: 8,
+        layers: 1,
+        heads: 2,
+        ffn: 16,
+        output_hidden: 8,
+        ..Default::default()
+    };
+    let audio = common::audio_header(&spec);
+    let mut definition = inspect_components_with(&target, None, Some(&audio), identity).unwrap();
+    definition.decoder.vocabulary = 256;
+    struct AudioMarkers;
+    impl MarkerTokens for AudioMarkers {
+        fn marker(&self, text: &str) -> Result<TokenId, FamilyError> {
+            Ok(match text {
+                "<|image_pad|>" => IMAGE_PAD,
+                "<image>" => TokenId(101),
+                "</image>" => TokenId(102),
+                "<slice>" => TokenId(103),
+                "</slice>" => TokenId(104),
+                "<image_id>" => TokenId(105),
+                "</image_id>" => TokenId(106),
+                "<|audio_placeholder|>" => TokenId(120),
+                "\n" => TokenId(107),
+                d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                    TokenId(200 + u32::from(d.as_bytes()[0] - b'0'))
+                }
+                other => return Err(FamilyError::invalid(format!("unexpected marker {other}"))),
+            })
+        }
+    }
+    let adapter =
+        magnitude_family_qwen35::minicpm::inputs::adapter(&definition, &AudioMarkers).unwrap();
+    let config = definition
+        .audio
+        .as_ref()
+        .unwrap()
+        .audio_processor_config()
+        .unwrap();
+    let processor = AudioProcessor::new(config).unwrap();
+    let n_mel = spec.n_mel as usize;
+    let frames = 100usize;
+    let mel = PreparedTensor::new(
+        "mel".into(),
+        DType::F32,
+        vec![n_mel, frames],
+        vec![0; n_mel * frames * 4],
+    )
+    .unwrap();
+    let valid = PreparedTensor::new(
+        "valid_frames".into(),
+        DType::I64,
+        vec![1],
+        (frames as i64).to_le_bytes().to_vec(),
+    )
+    .unwrap();
+    let media = PreparedMedia::new(processor.identity().into(), vec![mel, valid]).unwrap();
+    let tokens = vec![TokenId(1), TokenId(120), TokenId(2)];
+    let plan = TokenPlan::with_media_slots(
+        tokens,
+        InputLayout::new(3, vec![]).unwrap(),
+        Vec::from([1..2]),
+    )
+    .unwrap();
+    let prepared = adapter.prepare(&definition, plan, &[media]).unwrap();
+    let rows = definition
+        .audio
+        .as_ref()
+        .unwrap()
+        .output_rows(frames)
+        .unwrap();
+    assert_eq!(rows, 10);
+    assert_eq!(prepared.tokens().len(), 12);
+    assert!(
+        prepared.tokens()[1..11]
+            .iter()
+            .all(|token| *token == TokenId(120))
+    );
+    let [span] = prepared.layout().spans() else {
+        panic!("one audio span");
+    };
+    assert_eq!((span.start, span.end), (1, 11));
+    assert_eq!(prepared.audio().len(), 1);
+    assert_eq!(prepared.audio()[&span.identity].valid_frames(), frames);
 }

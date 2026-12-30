@@ -940,6 +940,7 @@ pub(crate) enum Importer {
     Target,
     Head,
     Vision,
+    Audio,
 }
 
 /// A completed import in a residency cache: the weight, its importer, and
@@ -1242,6 +1243,11 @@ impl ResidencyStore {
             crate::ArtifactComponentKind::Projector => {
                 return Err(crate::ResidencyError::from(invalid(
                     "a target load plans a projector weight",
+                )));
+            }
+            crate::ArtifactComponentKind::Audio => {
+                return Err(crate::ResidencyError::from(invalid(
+                    "a target or draft load plans an audio weight",
                 )));
             }
         };
@@ -2115,6 +2121,9 @@ impl ResidencyStore {
                 ArtifactComponentKind::Projector => {
                     return Err(invalid("a target or draft load plans a projector weight"));
                 }
+                ArtifactComponentKind::Audio => {
+                    return Err(invalid("a target or draft load plans an audio weight"));
+                }
             }
         }
         self.preload_component(charges, package.target(), &target, activation)?;
@@ -2553,6 +2562,39 @@ impl ResidencyStore {
             self.preload_component(charges, projector, &weights, DType::F32)?;
         }
         crate::resident_weights::import_optional_vision(definition, package, self, charges)
+    }
+
+    pub fn load_audio(
+        &mut self,
+        charges: &seismic::Charges,
+        definition: &magnitude_family_contracts::ModelDefinition,
+        package: &magnitude_artifacts::Package,
+    ) -> Result<Option<crate::ResidentAudio>, crate::ResidencyError> {
+        self.load_audio_for_owned(charges, definition, package, None)
+    }
+
+    pub fn load_audio_for_owned(
+        &mut self,
+        charges: &seismic::Charges,
+        definition: &magnitude_family_contracts::ModelDefinition,
+        package: &magnitude_artifacts::Package,
+        owned_experts: Option<u64>,
+    ) -> Result<Option<crate::ResidentAudio>, crate::ResidencyError> {
+        crate::resident_weights::validate_definition_package_for_owned(
+            definition,
+            package,
+            owned_experts,
+        )?;
+        if let (Some(weights), Some(audio)) = (
+            self.execution
+                .load()
+                .audio()
+                .map(|weights| weights.to_vec()),
+            package.audio(),
+        ) {
+            self.preload_component(charges, audio, &weights, DType::F32)?;
+        }
+        crate::resident_weights::import_optional_audio(definition, package, self, charges)
     }
 }
 
@@ -3243,6 +3285,55 @@ impl ComponentLoader<crate::ResidentHead> {
             package,
             ResidencyStore::load_head_for_owned,
             Importer::Head,
+            owned_experts,
+        ))
+    }
+}
+
+impl ComponentLoader<crate::ResidentAudio> {
+    pub fn binding_constant_allocations(&self) -> Result<Vec<u64>, String> {
+        self.store
+            .borrow()
+            .programs
+            .audio_graphs()
+            .ok_or("audio graph family was not prepared")?
+            .binding_constant_allocations()
+    }
+
+    pub fn binding_constant_bytes(&self) -> Result<u64, String> {
+        self.store
+            .borrow()
+            .programs
+            .audio_graphs()
+            .ok_or("audio graph family was not prepared")?
+            .binding_constant_bytes()
+    }
+
+    pub fn audio(
+        store: ResidencyStore,
+        definition: Rc<magnitude_family_contracts::ModelDefinition>,
+        package: std::sync::Arc<magnitude_artifacts::Package>,
+    ) -> Result<Self, WeightImportError> {
+        Self::audio_for_owned(store, definition, package, None)
+    }
+
+    pub fn audio_for_owned(
+        store: ResidencyStore,
+        definition: Rc<magnitude_family_contracts::ModelDefinition>,
+        package: std::sync::Arc<magnitude_artifacts::Package>,
+        owned_experts: Option<u64>,
+    ) -> Result<Self, WeightImportError> {
+        if definition.audio.is_none() {
+            return Err(invalid(
+                "audio component is not enabled by the model definition",
+            ));
+        }
+        Ok(Self::new(
+            store,
+            definition,
+            package,
+            ResidencyStore::load_audio_for_owned,
+            Importer::Audio,
             owned_experts,
         ))
     }

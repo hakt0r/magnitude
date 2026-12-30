@@ -5,9 +5,9 @@ use magnitude_artifacts::{
 };
 use magnitude_family_contracts::{
     FamilyError, FamilyInputAdapter, ImageCrop, InputPreparationError, MarkerTokens,
-    ModelDefinition, ModelInputAdapter, PositionSampling, PreparedModelInput, PreparedVisionInput,
-    TokenPlan, VisionPositionBlend, VisionResize, VisionSpatialControls, image_crop_identity,
-    image_crops,
+    ModelDefinition, ModelInputAdapter, PositionSampling, PreparedAudioInput, PreparedModelInput,
+    PreparedVisionInput, TokenPlan, VisionPositionBlend, VisionResize, VisionSpatialControls,
+    image_crop_identity, image_crops,
 };
 use std::collections::{BTreeMap, btree_map::Entry};
 
@@ -21,6 +21,7 @@ struct Markers {
     id_start: TokenId,
     id_end: TokenId,
     newline: TokenId,
+    audio: Option<TokenId>,
     ids: Vec<Vec<TokenId>>,
 }
 #[derive(Clone, Debug)]
@@ -45,6 +46,7 @@ pub fn adapter(
         id_start: tokens.marker("<image_id>")?,
         id_end: tokens.marker("</image_id>")?,
         newline: tokens.marker("\n")?,
+        audio: tokens.marker("<|audio_placeholder|>").ok(),
         ids: (0..magnitude_artifacts::MAX_IMAGES_PER_REQUEST)
             .map(|i| {
                 i.to_string()
@@ -122,6 +124,25 @@ pub fn spatial_controls(
     )
 }
 
+struct Expanded {
+    tokens: Vec<TokenId>,
+    coordinates: Vec<[i32; 3]>,
+}
+
+impl Expanded {
+    fn len(&self) -> usize {
+        self.tokens.len()
+    }
+
+    fn push(&mut self, token: TokenId) -> Result<(), InputPreparationError> {
+        let position = self.len();
+        self.coordinates
+            .push(coordinate(position, position, position)?);
+        self.tokens.push(token);
+        Ok(())
+    }
+}
+
 fn coordinate(t: usize, h: usize, w: usize) -> Result<[i32; 3], InputPreparationError> {
     Ok([
         i32::try_from(t).map_err(|_| InputPreparationError::InputAlignment)?,
@@ -137,6 +158,7 @@ struct Placement<'a> {
     coordinates: Vec<[i32; 3]>,
     spans: Vec<InputSpan>,
     images: BTreeMap<String, PreparedVisionInput>,
+    audio: BTreeMap<String, PreparedAudioInput>,
     side: usize,
     markers: &'a Markers,
 }
@@ -195,6 +217,107 @@ impl Placement<'_> {
     }
 }
 
+impl CanvasInput {
+    fn plain(
+        &self,
+        definition: &ModelDefinition,
+        tokens: Vec<TokenId>,
+    ) -> Result<PreparedModelInput, InputPreparationError> {
+        let count = tokens.len();
+        let coordinates = (0..count)
+            .map(|position| coordinate(position, position, position))
+            .collect::<Result<Vec<_>, _>>()?;
+        let source_boundaries = (0..=count).collect::<Vec<_>>();
+        let layout = InputLayout::new(count, Vec::new())
+            .map_err(|_| InputPreparationError::InputAlignment)?;
+        let plan = TokenPlan::new(tokens, layout)?;
+        PreparedModelInput::new_with_audio(
+            definition,
+            plan,
+            coordinates,
+            count,
+            source_boundaries,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+    }
+
+    fn prepare_audio(
+        &self,
+        definition: &ModelDefinition,
+        plan: TokenPlan,
+        media: &[PreparedMedia],
+    ) -> Result<PreparedModelInput, InputPreparationError> {
+        let [clip] = media else {
+            return Err(InputPreparationError::UnsupportedMedia);
+        };
+        let marker = self
+            .markers
+            .audio
+            .ok_or(InputPreparationError::UnsupportedMedia)?;
+        let audio = definition
+            .audio
+            .as_ref()
+            .ok_or(InputPreparationError::UnsupportedMedia)?;
+        let (identity, input) = super::audio::prepared_audio_input(definition, clip)?;
+        let rows = audio
+            .output_rows(input.valid_frames())
+            .map_err(|_| InputPreparationError::AudioGeometry)?;
+        let (tokens, _, media_slots) = plan.into_parts();
+        let [slot] = media_slots.as_slice() else {
+            return Err(InputPreparationError::InputAlignment);
+        };
+        if tokens
+            .get(slot.clone())
+            .is_none_or(|slice| slice.iter().any(|token| *token != marker))
+            || (slot.len() != 1 && slot.len() != rows)
+        {
+            return Err(InputPreparationError::InputAlignment);
+        }
+        let count = tokens.len() + rows - slot.len();
+        let mut expanded = Expanded {
+            tokens: Vec::with_capacity(count),
+            coordinates: Vec::with_capacity(count),
+        };
+        let mut source_boundaries = Vec::with_capacity(tokens.len() + 1);
+        for &token in &tokens[..slot.start] {
+            source_boundaries.push(expanded.len());
+            expanded.push(token)?;
+        }
+        source_boundaries.push(expanded.len());
+        let start = expanded.len();
+        for _ in 0..rows {
+            expanded.push(marker)?;
+        }
+        let span = InputSpan {
+            start,
+            end: expanded.len(),
+            identity: identity.clone(),
+            boundaries: BoundaryRule::Causal,
+            language_history: true,
+        };
+        for &token in &tokens[slot.end..] {
+            source_boundaries.push(expanded.len());
+            expanded.push(token)?;
+        }
+        source_boundaries.push(expanded.len());
+        let position = expanded.len();
+        let layout = InputLayout::new(position, vec![span])
+            .map_err(|_| InputPreparationError::InputAlignment)?;
+        let plan = TokenPlan::new(expanded.tokens, layout)?;
+        let audio = BTreeMap::from([(identity, input)]);
+        PreparedModelInput::new_with_audio(
+            definition,
+            plan,
+            expanded.coordinates,
+            position,
+            source_boundaries,
+            BTreeMap::new(),
+            audio,
+        )
+    }
+}
+
 impl ModelInputAdapter for CanvasInput {
     fn prepare(
         &self,
@@ -204,6 +327,21 @@ impl ModelInputAdapter for CanvasInput {
     ) -> Result<PreparedModelInput, InputPreparationError> {
         if definition.family.0 != self.family || !plan.layout().spans().is_empty() {
             return Err(InputPreparationError::InputAlignment);
+        }
+        if media.iter().any(|media| {
+            media
+                .tensors()
+                .iter()
+                .any(|tensor| tensor.name() == "valid_frames")
+        }) {
+            return self.prepare_audio(definition, plan, media);
+        }
+        if media.is_empty() && definition.vision.is_none() {
+            let (tokens, _, media_slots) = plan.into_parts();
+            if !media_slots.is_empty() {
+                return Err(InputPreparationError::InputAlignment);
+            }
+            return self.plain(definition, tokens);
         }
         let vision = definition
             .vision
@@ -280,6 +418,7 @@ impl ModelInputAdapter for CanvasInput {
             coordinates: Vec::new(),
             spans: Vec::new(),
             images: BTreeMap::new(),
+            audio: BTreeMap::new(),
             side: side as usize,
             markers: &self.markers,
         };
@@ -375,13 +514,14 @@ impl ModelInputAdapter for CanvasInput {
         let layout = InputLayout::new(p.tokens.len(), p.spans)
             .map_err(|_| InputPreparationError::InputAlignment)?;
         let plan = TokenPlan::new(p.tokens, layout)?;
-        PreparedModelInput::new(
+        PreparedModelInput::new_with_audio(
             definition,
             plan,
             p.coordinates,
             position,
             source_boundaries,
             p.images,
+            p.audio,
         )
     }
 }

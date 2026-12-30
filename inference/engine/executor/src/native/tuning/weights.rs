@@ -5,8 +5,7 @@
 //! released when its entry is tuned.
 
 use crate::{
-    ArtifactComponent, ArtifactComponentKind, ImportProgramSlot, ModelLoadPlan, Stored,
-    WeightPlan,
+    ArtifactComponent, ArtifactComponentKind, ImportProgramSlot, ModelLoadPlan, Stored, WeightPlan,
     native::import::ImportKernels,
 };
 use magnitude_artifacts::{Package, gguf::GgufArtifact};
@@ -28,7 +27,12 @@ pub trait TuningWeightSource {
     /// expert product row (`silu(gate) · up`), and its block scales branch
     /// on the values (`nvfp4::value`'s zero scale, `nvfp4::global_scale`'s
     /// binade corrections, `projection/stage.h`).
-    fn import_source(&self, charges: &seismic::Charges, weight: &WeightPlan, leading: bool) -> Result<Tensor, BuildError>;
+    fn import_source(
+        &self,
+        charges: &seismic::Charges,
+        weight: &WeightPlan,
+        leading: bool,
+    ) -> Result<Tensor, BuildError>;
 }
 
 impl TuningWeightSource for Package {
@@ -36,7 +40,8 @@ impl TuningWeightSource for Package {
     /// them; of a leading plan, those of its first experts only.
     fn source_bytes(&self, weight: &WeightPlan, leading: bool) -> Result<Vec<u8>, String> {
         let artifact = artifact(self, weight.component)?;
-        let stored = Stored::of_plan(artifact, weight, leading).map_err(|error| error.to_string())?;
+        let stored =
+            Stored::of_plan(artifact, weight, leading).map_err(|error| error.to_string())?;
         let bytes = crate::programs::native_import::stored_source_bytes(&stored)
             .map_err(|error| error.to_string())?;
         crate::import_transforms::upload_bytes(weight, &stored, bytes)
@@ -49,9 +54,15 @@ impl TuningWeightSource for Package {
     /// a weight therefore holds on the host what the load's import of it
     /// holds, and no copy of the source besides; `leading`: the plan is of
     /// an expert stack's first experts, a prefix of the stored tensor.
-    fn import_source(&self, charges: &seismic::Charges, weight: &WeightPlan, leading: bool) -> Result<Tensor, BuildError> {
+    fn import_source(
+        &self,
+        charges: &seismic::Charges,
+        weight: &WeightPlan,
+        leading: bool,
+    ) -> Result<Tensor, BuildError> {
         let artifact = artifact(self, weight.component)?;
-        let stored = Stored::of_plan(artifact, weight, leading).map_err(|error| error.to_string())?;
+        let stored =
+            Stored::of_plan(artifact, weight, leading).map_err(|error| error.to_string())?;
         Ok(crate::resources::filled_import(weight, &stored, charges)?)
     }
 }
@@ -64,6 +75,9 @@ fn artifact(package: &Package, component: ArtifactComponent) -> Result<&GgufArti
             .ok_or("the package has no projector artifact")?,
         ArtifactComponentKind::Draft => {
             package.draft().ok_or("the package has no draft artifact")?
+        }
+        ArtifactComponentKind::Audio => {
+            package.audio().ok_or("the package has no audio artifact")?
         }
     };
     if artifact.identity() != component.identity {
@@ -91,10 +105,18 @@ impl TuningWeightSource for ZeroTuningWeights {
         ])
     }
 
-    fn import_source(&self, charges: &seismic::Charges, weight: &WeightPlan, _leading: bool) -> Result<Tensor, BuildError> {
-        Ok(Tensor::zeros(charges, weight.upload, &[logical_count(&weight.shape)?])?)
+    fn import_source(
+        &self,
+        charges: &seismic::Charges,
+        weight: &WeightPlan,
+        _leading: bool,
+    ) -> Result<Tensor, BuildError> {
+        Ok(Tensor::zeros(
+            charges,
+            weight.upload,
+            &[logical_count(&weight.shape)?],
+        )?)
     }
-
 }
 
 fn logical_count(shape: &[u64]) -> Result<u64, String> {
@@ -166,7 +188,10 @@ fn decode_stack(load: &ModelLoadPlan, scope: WeightScope, kind: WeightKind) -> O
     (slots < whole).then_some(())?;
     // A bank is its stack's first `slots` records, so the stack divides into
     // them: a stack that does not is an invariant violation, never a whole one.
-    Some(plan.leading(slots).expect("a banked stack divides into its bank's slots"))
+    Some(
+        plan.leading(slots)
+            .expect("a banked stack divides into its bank's slots"),
+    )
 }
 
 /// The experts a decode point's routes draw from, its stacks of `scopes`
@@ -181,7 +206,11 @@ pub(crate) fn decode_experts(
 ) -> u64 {
     scopes
         .iter()
-        .flat_map(|scope| kinds.iter().filter_map(|kind| decode_stack(load, *scope, *kind)))
+        .flat_map(|scope| {
+            kinds
+                .iter()
+                .filter_map(|kind| decode_stack(load, *scope, *kind))
+        })
         .map(|stack| stack.shape[0])
         .fold(experts, u64::min)
 }
@@ -263,9 +292,8 @@ impl<'a> TuningWeights<'a> {
     /// leaves when the last of them gives its inputs up.
     pub fn release_unheld(&mut self) {
         self.resident.retain(|_, tensor| held_elsewhere(tensor));
-        self.bounds.retain(|stack, tensor| {
-            self.resident.contains_key(stack) || held_elsewhere(tensor)
-        });
+        self.bounds
+            .retain(|stack, tensor| self.resident.contains_key(stack) || held_elsewhere(tensor));
     }
 
     pub fn load(&self) -> &'a ModelLoadPlan {
@@ -287,7 +315,10 @@ impl<'a> TuningWeights<'a> {
         if self.plan(scope, kind)?.bound == 0 {
             return Ok(None);
         }
-        let stack = Stack { role, leading: None };
+        let stack = Stack {
+            role,
+            leading: None,
+        };
         if !self.bounds.contains_key(&stack) {
             self.weight(scope, kind)?;
         }
@@ -299,14 +330,30 @@ impl<'a> TuningWeights<'a> {
     /// [`BuildError::Refused`].
     pub fn weight(&mut self, scope: WeightScope, kind: WeightKind) -> Result<Tensor, BuildError> {
         let plan = self.plan(scope, kind)?;
-        self.stack(Stack { role: WeightRole { scope, kind }, leading: None }, plan)
+        self.stack(
+            Stack {
+                role: WeightRole { scope, kind },
+                leading: None,
+            },
+            plan,
+        )
     }
 
     /// [`Self::weight`] of a decode launch's stack: a banked layer's, of the
     /// slots it reads ([`decode_experts`]) and not of every expert.
-    pub fn decode_weight(&mut self, scope: WeightScope, kind: WeightKind) -> Result<Tensor, BuildError> {
+    pub fn decode_weight(
+        &mut self,
+        scope: WeightScope,
+        kind: WeightKind,
+    ) -> Result<Tensor, BuildError> {
         match decode_stack(self.load, scope, kind) {
-            Some(plan) => self.stack(Stack { role: WeightRole { scope, kind }, leading: Some(plan.shape[0]) }, &plan),
+            Some(plan) => self.stack(
+                Stack {
+                    role: WeightRole { scope, kind },
+                    leading: Some(plan.shape[0]),
+                },
+                &plan,
+            ),
             None => self.weight(scope, kind),
         }
     }
@@ -325,7 +372,9 @@ impl<'a> TuningWeights<'a> {
             self.resident.insert(stack, tensor.clone());
             return Ok(tensor);
         }
-        let source = self.source.import_source(self.charges, plan, stack.leading.is_some())?;
+        let source = self
+            .source
+            .import_source(self.charges, plan, stack.leading.is_some())?;
         let destination = Tensor::zeros(self.charges, plan.resident, &plan.shape)?;
         let mut bound = (plan.bound != 0)
             .then(|| Tensor::zeros(self.charges, Element::f32(), &[plan.bound]))
@@ -340,8 +389,14 @@ impl<'a> TuningWeights<'a> {
                     plan.resident.name()
                 )
             })?;
-        crate::programs::native_import::import_into(&handle, self.charges, &source, &destination, bound.as_mut())
-            .map_err(|error| error.to_string())?;
+        crate::programs::native_import::import_into(
+            &handle,
+            self.charges,
+            &source,
+            &destination,
+            bound.as_mut(),
+        )
+        .map_err(|error| error.to_string())?;
         if let Some(bound) = bound {
             self.bounds.insert(stack, bound);
         }
@@ -401,10 +456,18 @@ mod tests {
                 available: 5_000_000,
                 reason,
             } => {
-                assert!(reason.contains("shared heap 0"), "unexpected reason: {reason}");
-                assert!(reason.contains("reserved for submission"), "unexpected reason: {reason}");
+                assert!(
+                    reason.contains("shared heap 0"),
+                    "unexpected reason: {reason}"
+                );
+                assert!(
+                    reason.contains("reserved for submission"),
+                    "unexpected reason: {reason}"
+                );
             }
-            other => panic!("expected WeightImportError::Refused with HeapReserve reason, got {other:?}"),
+            other => {
+                panic!("expected WeightImportError::Refused with HeapReserve reason, got {other:?}")
+            }
         }
 
         let objects = seismic::TensorError::Execution(seismic::ExecutionError::DeviceRefused {
@@ -421,9 +484,14 @@ mod tests {
                 available: 0,
                 reason,
             } => {
-                assert!(reason.contains("4096 of the device's 4096 memory objects"), "unexpected reason: {reason}");
+                assert!(
+                    reason.contains("4096 of the device's 4096 memory objects"),
+                    "unexpected reason: {reason}"
+                );
             }
-            other => panic!("expected WeightImportError::Refused with MemoryObjects reason, got {other:?}"),
+            other => panic!(
+                "expected WeightImportError::Refused with MemoryObjects reason, got {other:?}"
+            ),
         }
     }
 
@@ -431,11 +499,9 @@ mod tests {
     fn release_unheld_drops_packing_bounds_when_weight_and_inputs_release() {
         let catalog = seismic::Devices::discover(&[]).unwrap();
         let selected = crate::test_support::selected_with_room(&catalog, 256 * 1024 * 1024);
-        let device = crate::test_support::open(
-            &catalog,
-            catalog.resolve(selected.info.selector()).unwrap(),
-        )
-        .expect("selected backend opens");
+        let device =
+            crate::test_support::open(&catalog, catalog.resolve(selected.info.selector()).unwrap())
+                .expect("selected backend opens");
         let charges = seismic::Charges::tally(&device);
         let (_definition, load) = super::super::tests::fixture_load();
         let import = ImportKernels {

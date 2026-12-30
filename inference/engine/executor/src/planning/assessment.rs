@@ -71,7 +71,10 @@ impl ComponentDemands {
         load: &ModelLoadPlan,
         binding_constant_allocations: &[(usize, u64)],
     ) -> Result<Self, String> {
-        let [target, head, vision] = load.weight_demands()?;
+        let [target, head, vision, audio] = load.weight_demands()?;
+        let vision = vision
+            .checked_plus(audio)
+            .ok_or_else(|| "encoder weight demand overflows".to_owned())?;
         let (head_binding_constants, vision_binding_constants) =
             Self::optional_constants_from_allocations(binding_constant_allocations)?;
         Ok(Self {
@@ -2457,7 +2460,9 @@ impl AssessmentHeaderBounds {
         let target_upload_peak_bytes = load.target_upload_peak_bytes();
         let target_staging_peak_bytes = load.target_staging_peak_bytes();
         let head_upload_peak_bytes = load.head_upload_peak_bytes();
-        let component_upload_bytes = load.vision_upload_peak_bytes();
+        let component_upload_bytes = load
+            .vision_upload_peak_bytes()
+            .max(load.audio_upload_peak_bytes());
         Ok(Self {
             qualification_peak_bytes,
             target_upload_peak_bytes,
@@ -2606,9 +2611,9 @@ impl AssessmentMemoryTerms {
             return Err("assessment selection disagrees with the load plan".into());
         }
         let demands = load.weight_demands()?;
-        let [target, head, vision] = demands;
+        let [target, head, vision, audio] = demands;
         let bytes = |demand: ClaimDemand| demand.checked_bytes().ok_or("weight demand overflows");
-        let weights = [bytes(target)?, bytes(head)?, bytes(vision)?];
+        let weights = [bytes(target)?, bytes(head)?, bytes(vision)? + bytes(audio)?];
         let drafter = if selection.head {
             crate::operators::draft::drafter_blocks(definition)
         } else {
@@ -2639,7 +2644,9 @@ impl AssessmentMemoryTerms {
             components: ComponentDemands {
                 target,
                 head,
-                vision,
+                vision: vision
+                    .checked_plus(audio)
+                    .ok_or("encoder weight demand overflows")?,
                 head_binding_constants: 0,
                 vision_binding_constants: 0,
                 head_parkable: ComponentDemands::head_is_parkable(load),

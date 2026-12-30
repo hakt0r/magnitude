@@ -8,8 +8,9 @@
 
 use crate::planning::fixtures::{qwen4exp_fixture_definition, stored_table_manifest};
 use crate::{
-    AttestedPrograms, ComponentSelection, ExecutionPath, ExecutionPlanner, ExecutorDomain, PlannedMethod, ResidencyStore,
-    ResourceAllocator, ResourceCapacity, ResourceDomainId, ResourceLimits, ResourcePlanner, domain::StatusReading, platform,
+    AttestedPrograms, ComponentSelection, ExecutionPath, ExecutionPlanner, ExecutorDomain,
+    PlannedMethod, ResidencyStore, ResourceAllocator, ResourceCapacity, ResourceDomainId,
+    ResourceLimits, ResourcePlanner, domain::StatusReading, platform,
 };
 use magnitude_artifacts::{Package, gguf::Encoding};
 use magnitude_family_contracts::ModelDefinition;
@@ -31,9 +32,15 @@ pub fn drafted(
     crate::StateBindings,
 ) {
     let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
-    let mtp = crate::planning::fixtures::with_mtp_head(crate::planning::fixtures::fixture_definition());
-    let (directory, definition, package) = fixture_with(test, mtp, crate::planning::fixtures::fixture_manifest);
-    let method = PlannedMethod::Mtp { greedy_proposals: 2, sampled_proposals: 2, widths: crate::DraftWidths::Adaptive };
+    let mtp =
+        crate::planning::fixtures::with_mtp_head(crate::planning::fixtures::fixture_definition());
+    let (directory, definition, package) =
+        fixture_with(test, mtp, crate::planning::fixtures::fixture_manifest);
+    let method = PlannedMethod::Mtp {
+        greedy_proposals: 2,
+        sampled_proposals: 2,
+        widths: crate::DraftWidths::Adaptive,
+    };
     let (domain, bindings, _, _) = load_read(&LoadRequest {
         catalog: &catalog,
         definition: &definition,
@@ -229,6 +236,201 @@ pub(crate) fn drafted_with_vision(
     (directory, definition, domain, bindings)
 }
 
+/// [`drafted`] with a real audio encoder component (`audio-fixture.gguf`) on
+/// the CPU: tiny Whisper encoder, projector and pooler with deterministic
+/// weights, prepared for the class ladder its position table admits.
+#[cfg(test)]
+pub(crate) fn drafted_with_audio(
+    test: &str,
+) -> (
+    std::path::PathBuf,
+    Rc<ModelDefinition>,
+    Box<ExecutorDomain>,
+    crate::StateBindings,
+) {
+    use magnitude_artifacts::gguf::TensorDescriptor;
+    use magnitude_family_contracts::{
+        ActivationDType, AudioActivation, AudioAttention, AudioAttentionScale, AudioBlock,
+        AudioConv1d, AudioDescription, AudioFeedForward, AudioLinear, AudioNorm, AudioPool,
+        AudioPositions, AudioPreprocessing, AudioStem, AudioStreaming, AudioTail, WeightDescriptor,
+    };
+
+    let stored = |name: &str, shape: &[u64]| WeightDescriptor::stored(name, shape);
+    let linear = |name: &str, outputs: u64, inputs: u64, bias: bool| AudioLinear {
+        weight: stored(&format!("{name}.weight"), &[outputs, inputs]),
+        bias: bias.then(|| stored(&format!("{name}.bias"), &[outputs])),
+    };
+    let norm = |name: &str, width: u64| AudioNorm {
+        weight: stored(&format!("{name}.weight"), &[width]),
+        bias: stored(&format!("{name}.bias"), &[width]),
+        epsilon: 1e-5,
+    };
+    let hidden = 128;
+    let n_mel = 4;
+    let audio = AudioDescription {
+        activation_dtype: ActivationDType::BF16,
+        hidden,
+        output_hidden: 128,
+        preprocessing: AudioPreprocessing {
+            sample_rate: 16_000,
+            n_mel,
+            n_fft: 16,
+            hop_length: 8,
+            window: magnitude_artifacts::AudioWindow::HannPeriodic,
+            log_minimum: 1e-10,
+            log_floor_db: -10.0,
+            dynamic_range_db: 8.0,
+            normalization_offset: 4.0,
+            normalization_scale: 4.0,
+            filterbank: vec![0.0; (n_mel * 9) as usize],
+            streaming: AudioStreaming {
+                chunk_millis: 1000,
+                first_chunk_millis: 1035,
+                cnn_redundancy_millis: 20,
+                dynamic_buffer_seconds: 5,
+                sliding_window: true,
+                slide_trigger_seconds: 30,
+                slide_stride_seconds: 10,
+                guard_seconds: 1,
+            },
+        },
+        stem: AudioStem {
+            conv1: AudioConv1d {
+                weight: stored("conv1.weight", &[hidden, n_mel, 3]),
+                bias: stored("conv1.bias", &[hidden]),
+                stride: 1,
+                padding: 1,
+                activation: AudioActivation::GeluErf,
+            },
+            conv2: AudioConv1d {
+                weight: stored("conv2.weight", &[hidden, hidden, 3]),
+                bias: stored("conv2.bias", &[hidden]),
+                stride: 2,
+                padding: 1,
+                activation: AudioActivation::GeluErf,
+            },
+            positions: AudioPositions {
+                table: stored("positions", &[64, hidden]),
+            },
+        },
+        blocks: vec![AudioBlock {
+            pre_attn_norm: norm("attn_ln", hidden),
+            attention: AudioAttention {
+                heads: 2,
+                width: 64,
+                query: linear("q", hidden, hidden, true),
+                key: linear("k", hidden, hidden, false),
+                value: linear("v", hidden, hidden, true),
+                output: linear("o", hidden, hidden, true),
+                scale: AudioAttentionScale::InverseSqrtWidth,
+                bidirectional: true,
+            },
+            pre_ffn_norm: norm("mlp_ln", hidden),
+            feed_forward: AudioFeedForward {
+                up: linear("up", 256, hidden, true),
+                activation: AudioActivation::GeluErf,
+                down: linear("down", hidden, 256, true),
+            },
+        }],
+        tail: AudioTail {
+            post_norm: norm("ln_post", hidden),
+            projector: vec![
+                linear("proj1", 128, hidden, true),
+                linear("proj2", 128, 128, true),
+            ],
+            projector_activation: AudioActivation::Relu,
+            pool: AudioPool {
+                kernel_size: 5,
+                stride: 5,
+            },
+        },
+    };
+    let mut named = std::collections::HashSet::new();
+    let mut offset = 0u64;
+    let audio_tensors: Vec<TensorDescriptor> = audio
+        .weights()
+        .into_iter()
+        .map(|(_, descriptor)| descriptor)
+        .filter(|descriptor| named.insert(descriptor.name.clone()))
+        .map(|descriptor| {
+            let nbytes = descriptor.shape.iter().product::<u64>() * 2;
+            let tensor = TensorDescriptor {
+                name: descriptor.name.clone(),
+                shape: descriptor.shape.clone(),
+                encoding: Encoding::F16,
+                offset,
+                nbytes,
+            };
+            offset += nbytes;
+            tensor
+        })
+        .collect();
+
+    let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
+    let mut definition = crate::planning::fixtures::fixture_definition();
+    definition.audio = Some(Box::new(audio));
+    definition.validate().unwrap();
+    let target_manifest = crate::planning::fixtures::fixture_manifest(&definition);
+    let directory = std::env::temp_dir().join(format!(
+        "magnitude-{test}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let target_path = directory.join("qwen4exp-fixture.gguf");
+    let audio_path = directory.join("audio-fixture.gguf");
+    write_gguf_tensors(&target_manifest.target.tensors, &target_path, &|_| None);
+    write_gguf_tensors_with(&audio_tensors, &audio_path, &audio_fixture_value);
+    let package = Arc::new(
+        Package::open_without_projector(&target_path)
+            .unwrap()
+            .with_audio(&audio_path)
+            .unwrap(),
+    );
+    definition.artifact_identity = package.manifest().identity;
+    let definition = Rc::new(definition);
+    let (domain, bindings, _, _) = load_read(&LoadRequest {
+        catalog: &catalog,
+        definition: &definition,
+        package: &package,
+        backend: seismic::BackendName::Cpu,
+        limits: limits(4, false, 1, 0),
+        banked: Banked::Resident,
+        method: PlannedMethod::Plain,
+        codec: KvCodec::Dense,
+        machine: Machine::Still,
+        pass: None,
+    });
+    (directory, definition, domain, bindings)
+}
+
+/// The exact values the audio fixture's tensors hold at logical element
+/// `index`: norm scales 1 and shifts 0; every other tensor varies over a
+/// short palette of F16-exact values, seeded by its name.
+#[cfg(test)]
+pub(crate) fn audio_fixture_value(name: &str, index: usize) -> Option<f32> {
+    const PALETTE: [f32; 8] = [
+        -0.125, -0.0625, -0.03125, 0.0, 0.03125, 0.0625, 0.09375, 0.125,
+    ];
+    if name.contains("_ln.") || name.starts_with("ln_post.") {
+        return Some(if name.ends_with(".weight") { 1.0 } else { 0.0 });
+    }
+    let seed = name.bytes().fold(0usize, |seed, byte| {
+        seed.wrapping_mul(31).wrapping_add(byte as usize)
+    });
+    let stride = if name == "positions" {
+        5
+    } else if name.ends_with(".bias") {
+        3
+    } else {
+        1
+    };
+    Some(PALETTE[(seed.wrapping_add(index.wrapping_mul(stride))) % PALETTE.len()])
+}
+
 /// [`drafted`] with lookahead and prompt chaining enabled at `context` rows
 /// and `chain_capacity`, so real primed prompt chains (including closing
 /// front head launches) execute end-to-end with an enabled head component.
@@ -243,11 +445,16 @@ pub fn drafted_chaining(
     crate::StateBindings,
 ) {
     let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
-    let mut mtp = crate::planning::fixtures::with_mtp_head(crate::planning::fixtures::fixture_definition());
+    let mut mtp =
+        crate::planning::fixtures::with_mtp_head(crate::planning::fixtures::fixture_definition());
     mtp.decoder.context_limit = context;
     let (directory, definition, package) =
         fixture_with(test, mtp, crate::planning::fixtures::fixture_manifest);
-    let method = PlannedMethod::Mtp { greedy_proposals: 2, sampled_proposals: 2, widths: crate::DraftWidths::Adaptive };
+    let method = PlannedMethod::Mtp {
+        greedy_proposals: 2,
+        sampled_proposals: 2,
+        widths: crate::DraftWidths::Adaptive,
+    };
     let (domain, bindings, _, _) = load_read(&LoadRequest {
         catalog: &catalog,
         definition: &definition,
@@ -294,7 +501,11 @@ pub fn chaining(
     let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
     let mut definition = crate::planning::fixtures::fixture_definition();
     definition.decoder.context_limit = context;
-    let (directory, definition, package) = fixture_with(test, definition, crate::planning::fixtures::fixture_manifest);
+    let (directory, definition, package) = fixture_with(
+        test,
+        definition,
+        crate::planning::fixtures::fixture_manifest,
+    );
     let (domain, bindings, _, _) = load_read(&LoadRequest {
         catalog: &catalog,
         definition: &definition,
@@ -330,6 +541,24 @@ pub(crate) fn write_gguf_tensors(
     path: &std::path::Path,
     constant: &dyn Fn(&str) -> Option<f32>,
 ) {
+    write_gguf_tensors_valued(tensors, path, constant, None);
+}
+
+/// [`write_gguf_tensors`] with each float element `value(&name, index)`.
+pub(crate) fn write_gguf_tensors_with(
+    tensors: &[magnitude_artifacts::gguf::TensorDescriptor],
+    path: &std::path::Path,
+    value: &dyn Fn(&str, usize) -> Option<f32>,
+) {
+    write_gguf_tensors_valued(tensors, path, &|_| None, Some(value));
+}
+
+fn write_gguf_tensors_valued(
+    tensors: &[magnitude_artifacts::gguf::TensorDescriptor],
+    path: &std::path::Path,
+    constant: &dyn Fn(&str) -> Option<f32>,
+    per_element: Option<&dyn Fn(&str, usize) -> Option<f32>>,
+) {
     use std::io::Write;
 
     const CHUNK_BYTES: usize = 1 << 20;
@@ -337,11 +566,19 @@ pub(crate) fn write_gguf_tensors(
     fn tensor_bytes(encoding: Encoding, values: usize) -> usize {
         match encoding {
             Encoding::Iq4Nl | Encoding::Q4_0 => {
-                assert_eq!(values % 32, 0, "{encoding:?} tensor must be a multiple of 32 values");
+                assert_eq!(
+                    values % 32,
+                    0,
+                    "{encoding:?} tensor must be a multiple of 32 values"
+                );
                 (values / 32) * 18
             }
             Encoding::Q8_0 => {
-                assert_eq!(values % 32, 0, "Q8_0 tensor must be a multiple of 32 values");
+                assert_eq!(
+                    values % 32,
+                    0,
+                    "Q8_0 tensor must be a multiple of 32 values"
+                );
                 (values / 32) * 34
             }
             Encoding::F16 | Encoding::BF16 => values * 2,
@@ -455,7 +692,23 @@ pub(crate) fn write_gguf_tensors(
                     _ => 2,
                 };
                 let per_chunk = CHUNK_BYTES / elem;
-                if let Some(value) = constant(&tensor.name) {
+                if let Some(value_at) = per_element {
+                    let mut remaining = values;
+                    let mut base = 0usize;
+                    while remaining > 0 {
+                        let count = remaining.min(per_chunk);
+                        let out = &mut chunk[..count * elem];
+                        for (offset, slot) in out.chunks_exact_mut(elem).enumerate() {
+                            let value = value_at(&tensor.name, base + offset)
+                                .or_else(|| constant(&tensor.name))
+                                .unwrap_or(0.0);
+                            slot.copy_from_slice(&encode_float(tensor.encoding, value)[..elem]);
+                        }
+                        writer.write_all(out).unwrap();
+                        remaining -= count;
+                        base += count;
+                    }
+                } else if let Some(value) = constant(&tensor.name) {
                     let encoded = encode_float(tensor.encoding, value);
                     let fill = values.min(per_chunk);
                     for slot in chunk[..fill * elem].chunks_exact_mut(elem) {
@@ -516,7 +769,10 @@ pub(crate) fn write_gguf_tensors(
         }
         written += bytes;
     }
-    assert_eq!(written, offset, "GGUF payload length matches header offsets");
+    assert_eq!(
+        written, offset,
+        "GGUF payload length matches header offsets"
+    );
     writer.flush().unwrap();
 }
 
@@ -552,20 +808,33 @@ impl Pricing {
     pub(crate) fn measures(
         &self,
         lines: crate::assessment::Priced<std::sync::Arc<[magnitude_cost_model::ExpertLines]>>,
-        convert: crate::assessment::Priced<Option<std::sync::Arc<[magnitude_cost_model::RecordLine]>>>,
+        convert: crate::assessment::Priced<
+            Option<std::sync::Arc<[magnitude_cost_model::RecordLine]>>,
+        >,
     ) -> crate::LoadMeasures {
         use crate::assessment::{CostWalk, PendingPrices, PointRequest, Priced};
         fn pending<T>() -> Priced<T> {
-            Priced::Pending(PendingPrices::standing(PointRequest::Costs(CostWalk::Required)))
+            Priced::Pending(PendingPrices::standing(PointRequest::Costs(
+                CostWalk::Required,
+            )))
         }
-        let experts = self.planned.load().expert_bank().map(|bank| crate::ExpertMeasures {
-            lines,
-            read: pending(),
-            pass: Priced::Measured(crate::assessment::expert_pass(bank, &self.costs).expect("the synthetic costs price the bank's pass")),
-            tier_copy: pending(),
-            convert,
-        });
-        let costs = crate::LoadCosts::of(&self.definition, &self.resident, &self.planned, &self.costs).map_err(|error| error.to_string());
+        let experts = self
+            .planned
+            .load()
+            .expert_bank()
+            .map(|bank| crate::ExpertMeasures {
+                lines,
+                read: pending(),
+                pass: Priced::Measured(
+                    crate::assessment::expert_pass(bank, &self.costs)
+                        .expect("the synthetic costs price the bank's pass"),
+                ),
+                tier_copy: pending(),
+                convert,
+            });
+        let costs =
+            crate::LoadCosts::of(&self.definition, &self.resident, &self.planned, &self.costs)
+                .map_err(|error| error.to_string());
         crate::LoadMeasures { costs, experts }
     }
 }
@@ -629,7 +898,12 @@ pub(crate) fn fixture_stored(
 
 /// Launches of `rows` rows, `lookahead` or not, in chains of up to
 /// `chain_capacity`, exporting up to `logits` rows of logits.
-pub(crate) fn limits(rows: usize, lookahead: bool, chain_capacity: usize, logits: usize) -> ResourceLimits {
+pub(crate) fn limits(
+    rows: usize,
+    lookahead: bool,
+    chain_capacity: usize,
+    logits: usize,
+) -> ResourceLimits {
     ResourceLimits {
         max_launch_rows: rows,
         max_prefill_rows: rows,
@@ -671,7 +945,15 @@ pub(crate) fn load(
     limits: ResourceLimits,
     banked: Banked,
 ) -> (Box<ExecutorDomain>, crate::StateBindings, u64, Pricing) {
-    load_with(catalog, definition, package, backend, limits, banked, PlannedMethod::Plain)
+    load_with(
+        catalog,
+        definition,
+        package,
+        backend,
+        limits,
+        banked,
+        PlannedMethod::Plain,
+    )
 }
 
 /// [`load`] serving `method`: one that drafts binds the definition's drafter
@@ -732,14 +1014,23 @@ pub(crate) struct LoadRequest<'a> {
 /// `request` loaded as the engine's load does: its device opened, its plan
 /// compiled, its domain bound and priced. The domain, its bindings, the
 /// most rows a group's pass covers (`group_pass_rows`) and its pricing.
-pub(crate) fn load_read(request: &LoadRequest<'_>) -> (Box<ExecutorDomain>, crate::StateBindings, u64, Pricing) {
+pub(crate) fn load_read(
+    request: &LoadRequest<'_>,
+) -> (Box<ExecutorDomain>, crate::StateBindings, u64, Pricing) {
     // A hung step reports every owner and every thread's stack on SIGUSR1,
     // as the rig asks a job past its estimate.
     crate::diagnostics::install();
     let (selected, device, release) = open_device(request.catalog, request.backend);
     let (resident, draft) = plan(request, &selected);
-    let Compiled { planned, execution, programs, charges, pass_rows } = compile(request, &selected, &device, draft);
-    let (mut domain, mut bindings) = bind_domain(request, device, release, execution, programs, &charges);
+    let Compiled {
+        planned,
+        execution,
+        programs,
+        charges,
+        pass_rows,
+    } = compile(request, &selected, &device, draft);
+    let (mut domain, mut bindings) =
+        bind_domain(request, device, release, execution, programs, &charges);
     let pricing = price(&mut domain, &mut bindings, request, resident, planned);
     domain.observe_memory();
     (domain, bindings, pass_rows, pricing)
@@ -750,7 +1041,11 @@ pub(crate) fn load_read(request: &LoadRequest<'_>) -> (Box<ExecutorDomain>, crat
 fn open_device(
     catalog: &seismic::Devices,
     backend: seismic::BackendName,
-) -> (platform::SelectedDevice, Rc<seismic::Device>, platform::ReleaseRate) {
+) -> (
+    platform::SelectedDevice,
+    Rc<seismic::Device>,
+    platform::ReleaseRate,
+) {
     let release = platform::ReleaseRate::of_machine(None);
     let selected = platform::select_device(
         catalog,
@@ -772,7 +1067,16 @@ fn plan(
     request: &LoadRequest<'_>,
     selected: &platform::SelectedDevice,
 ) -> (crate::ExecutionPlanDraft, crate::ExecutionPlanDraft) {
-    let LoadRequest { package, definition, backend, limits, banked, method, codec, .. } = *request;
+    let LoadRequest {
+        package,
+        definition,
+        backend,
+        limits,
+        banked,
+        method,
+        codec,
+        ..
+    } = *request;
     let draft = ExecutionPlanner::prepare(
         selected,
         &package.manifest(),
@@ -801,9 +1105,20 @@ impl Banked {
     ) -> crate::ExecutionPlanDraft {
         match self {
             Banked::Resident => draft,
-            Banked::Whole => draft.with_bank::<crate::AssessmentMemoryCharge>(definition, None, &crate::assessment::Priced::Measured(crate::assessment::synthetic::plan_prices())).unwrap_or_else(|error| panic!("{backend:?}: {error}")).into_draft(),
+            Banked::Whole => draft
+                .with_bank::<crate::AssessmentMemoryCharge>(
+                    definition,
+                    None,
+                    &crate::assessment::Priced::Measured(
+                        crate::assessment::synthetic::plan_prices(),
+                    ),
+                )
+                .unwrap_or_else(|error| panic!("{backend:?}: {error}"))
+                .into_draft(),
             Banked::Half => {
-                let prices = crate::assessment::Priced::Measured(crate::assessment::synthetic::plan_prices());
+                let prices = crate::assessment::Priced::Measured(
+                    crate::assessment::synthetic::plan_prices(),
+                );
                 let whole = draft
                     .clone()
                     .with_bank::<crate::AssessmentMemoryCharge>(definition, None, &prices)
@@ -816,13 +1131,22 @@ impl Banked {
                 let whole_bytes = whole.load().weight_bytes().unwrap();
                 let widest = bank.widest().get();
                 let whole_charge = bank.resident_charge(widest).unwrap();
-                let target_bytes = whole_bytes - (whole_charge - bank.resident_charge(widest / 2).unwrap());
+                let target_bytes =
+                    whole_bytes - (whole_charge - bank.resident_charge(widest / 2).unwrap());
                 let resident = draft.load().weight_bytes().unwrap();
                 let cap = target_bytes.min(resident.saturating_sub(1));
-                match draft.clone().with_bank::<crate::AssessmentMemoryCharge>(definition, Some(crate::WeightBound::Cap(cap)), &prices) {
+                match draft.clone().with_bank::<crate::AssessmentMemoryCharge>(
+                    definition,
+                    Some(crate::WeightBound::Cap(cap)),
+                    &prices,
+                ) {
                     Ok(planned) => planned.into_draft(),
                     Err(crate::PlanError::WeightBound { needed, .. }) => draft
-                        .with_bank::<crate::AssessmentMemoryCharge>(definition, Some(crate::WeightBound::Cap(needed)), &prices)
+                        .with_bank::<crate::AssessmentMemoryCharge>(
+                            definition,
+                            Some(crate::WeightBound::Cap(needed)),
+                            &prices,
+                        )
                         .unwrap_or_else(|error| panic!("{backend:?}: {error}"))
                         .into_draft(),
                     Err(error) => panic!("{backend:?}: {error}"),
@@ -854,9 +1178,18 @@ fn compile(
     device: &Rc<seismic::Device>,
     draft: crate::ExecutionPlanDraft,
 ) -> Compiled {
-    let LoadRequest { definition, backend, limits, codec, .. } = *request;
+    let LoadRequest {
+        definition,
+        backend,
+        limits,
+        codec,
+        ..
+    } = *request;
     let capacity = ResourceCapacity {
-        domain_bytes: crate::MemoryBudget::of_selected_stable(selected).unwrap().capacity().min(1024 * 1024 * 1024),
+        domain_bytes: crate::MemoryBudget::of_selected_stable(selected)
+            .unwrap()
+            .capacity()
+            .min(1024 * 1024 * 1024),
         tensor_operations: crate::TensorOperations::of(selected.info.forms_tensor_operations()),
         allocations: seismic::NativeAllocations::EXACT,
     };
@@ -887,13 +1220,23 @@ fn compile(
     // As a load finalizes it (`execution`): its readout, and the CPU sites
     // its qualification admitted, which its graphs encode.
     let draft = draft
-        .finalize_readout(definition, programs.readout_choices(), &crate::MemoryBudget::of_selected_stable(selected).unwrap())
+        .finalize_readout(
+            definition,
+            programs.readout_choices(),
+            &crate::MemoryBudget::of_selected_stable(selected).unwrap(),
+        )
         .and_then(|draft| draft.finalize_sites(|bank| programs.sited_layers(bank)))
         .unwrap();
     let (resources_plan, pass_rows) = prepare_graphs(request, device, &draft, &mut programs, state);
     let planned = draft.clone();
     let execution = Rc::new(draft.admit(resources_plan).unwrap());
-    Compiled { planned, execution, programs: Rc::new(programs), charges, pass_rows }
+    Compiled {
+        planned,
+        execution,
+        programs: Rc::new(programs),
+        charges,
+        pass_rows,
+    }
 }
 
 /// `draft`'s target, readout and auxiliary graphs prepared on `device` over
@@ -906,7 +1249,14 @@ fn prepare_graphs(
     programs: &mut AttestedPrograms,
     state: crate::StateResourcePlan,
 ) -> (crate::ResourcePlan, u64) {
-    let LoadRequest { definition, backend, limits, method, pass, .. } = *request;
+    let LoadRequest {
+        definition,
+        backend,
+        limits,
+        method,
+        pass,
+        ..
+    } = *request;
     let target_graphs = programs
         .prepare_target_graphs(
             device,
@@ -939,6 +1289,7 @@ fn prepare_graphs(
         &target_readout_graphs,
         programs.drafter_graphs(),
         programs.vision_graphs().map(Rc::as_ref),
+        programs.audio_graphs().map(Rc::as_ref),
         programs.state_graphs().unwrap(),
     )
     .unwrap();
@@ -963,9 +1314,17 @@ fn open_memory(
         }
         Machine::Still => {
             let clock = super::TestClock::new();
-            let still = Rc::new(super::StillHost::of(seismic::Devices::discover(&[]).unwrap(), device, super::Pressed::default(), clock.clone()));
+            let still = Rc::new(super::StillHost::of(
+                seismic::Devices::discover(&[]).unwrap(),
+                device,
+                super::Pressed::default(),
+                clock.clone(),
+            ));
             let ledgers = super::fixture_ledgers_at(device, execution, &*still, &clock);
-            assert!(still.ledgers.set(ledgers.clone()).is_ok(), "a fixture opens its ledgers once");
+            assert!(
+                still.ledgers.set(ledgers.clone()).is_ok(),
+                "a fixture opens its ledgers once"
+            );
             (still, ledgers)
         }
     }
@@ -983,7 +1342,14 @@ fn bind_domain(
     programs: Rc<AttestedPrograms>,
     charges: &seismic::Charges,
 ) -> (Box<ExecutorDomain>, crate::StateBindings) {
-    let LoadRequest { definition, package, backend, method, machine, .. } = *request;
+    let LoadRequest {
+        definition,
+        package,
+        backend,
+        method,
+        machine,
+        ..
+    } = *request;
     let identity = ResourceDomainId::new("ngram-steps").unwrap();
     let (reading, ledgers) = open_memory(machine, &device, &execution);
     // As the engine's load records them: the arena it allocated, the
@@ -1005,6 +1371,7 @@ fn bind_domain(
                 programs.target_readout_graphs().unwrap(),
                 programs.drafter_graphs(),
                 programs.vision_graphs().map(Rc::as_ref),
+                programs.audio_graphs().map(Rc::as_ref),
                 programs.state_graphs().unwrap(),
                 &ledgers,
             )
@@ -1016,16 +1383,46 @@ fn bind_domain(
     let load = execution.load();
     let demand = match load.expert_bank() {
         Some(bank) => {
-            let slots = if bank.whole() { bank.slots } else { bank.floor() };
-            load.clone().with_load_slots(slots, 0).unwrap().target_weight_demand()
+            let slots = if bank.whole() {
+                bank.slots
+            } else {
+                bank.floor()
+            };
+            load.clone()
+                .with_load_slots(slots, 0)
+                .unwrap()
+                .target_weight_demand()
         }
         None => load.target_weight_demand(),
     }
     .unwrap();
-    let mut weights = ledgers.changes().change(|keeping| ledgers.claim(&keeping.claims(), &device, crate::memory::ledger::CommittedKind::Load, demand)).unwrap();
+    let mut weights = ledgers
+        .changes()
+        .change(|keeping| {
+            ledgers.claim(
+                &keeping.claims(),
+                &device,
+                crate::memory::ledger::CommittedKind::Load,
+                demand,
+            )
+        })
+        .unwrap();
     // As the engine's load claims them: its host tables' row caches.
-    let host_tables = crate::memory::ClaimDemand { host: load.host_table_bytes().unwrap(), ..Default::default() };
-    let host_tables = ledgers.changes().change(|keeping| ledgers.claim(&keeping.claims(), &device, crate::memory::ledger::CommittedKind::Load, host_tables)).unwrap();
+    let host_tables = crate::memory::ClaimDemand {
+        host: load.host_table_bytes().unwrap(),
+        ..Default::default()
+    };
+    let host_tables = ledgers
+        .changes()
+        .change(|keeping| {
+            ledgers.claim(
+                &keeping.claims(),
+                &device,
+                crate::memory::ledger::CommittedKind::Load,
+                host_tables,
+            )
+        })
+        .unwrap();
     // As the engine's load opens them: the state's pool, and the bank's
     // records pool where it has a bank.
     let pools = crate::LoadPools::open(&device, &ledgers, &execution).unwrap();
@@ -1040,7 +1437,15 @@ fn bind_domain(
     )
     .unwrap();
     let target = weights
-        .allocate(&device, |charges| residency.load_target(charges, definition, package, &host_tables, Box::new(|_, _| ())))
+        .allocate(&device, |charges| {
+            residency.load_target(
+                charges,
+                definition,
+                package,
+                &host_tables,
+                Box::new(|_, _| ()),
+            )
+        })
         .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     recorded.record(weights);
     recorded.record(host_tables);
@@ -1067,19 +1472,35 @@ fn bind_domain(
             .unwrap_or_else(|error| panic!("{backend:?}: {error}"))
     });
     let plan = execution.resources().clone();
-    let target_state = plan.allocate_target_state(charges, pools.state_pools()).unwrap();
-    let head_state = plan.head_state().map(|state| state.allocate(charges, pools.state.clone()).unwrap());
+    let target_state = plan
+        .allocate_target_state(charges, pools.state_pools())
+        .unwrap();
+    let head_state = plan
+        .head_state()
+        .map(|state| state.allocate(charges, pools.state.clone()).unwrap());
     // The constants its domain binds, as the engine's load claims them.
     let constants = crate::memory::ClaimDemand {
-        device: programs.target_graphs().unwrap().binding_constant_bytes().unwrap(),
+        device: programs
+            .target_graphs()
+            .unwrap()
+            .binding_constant_bytes()
+            .unwrap(),
         ..Default::default()
     };
     let constants = resources
         .ledgers()
         .changes()
-        .change(|keeping| resources.ledgers().claim(&keeping.claims(), &device, crate::memory::ledger::CommittedKind::Load, constants))
+        .change(|keeping| {
+            resources.ledgers().claim(
+                &keeping.claims(),
+                &device,
+                crate::memory::ledger::CommittedKind::Load,
+                constants,
+            )
+        })
         .unwrap();
-    let request_slot = crate::domain::fixtures::request_slot(resources.ledgers(), &device, &execution, 0);
+    let request_slot =
+        crate::domain::fixtures::request_slot(resources.ledgers(), &device, &execution, 0);
     let reader = crate::DeviceReader::open(reading.clone(), release, device.clone()).unwrap();
     let vision_loader = definition.vision.as_ref().map(|_| {
         let store = ResidencyStore::for_component(
@@ -1094,6 +1515,19 @@ fn bind_domain(
         crate::ComponentLoader::vision(store, definition.clone(), package.clone())
             .unwrap_or_else(|error| panic!("{backend:?}: {error}"))
     });
+    let audio_loader = definition.audio.as_ref().map(|_| {
+        let store = ResidencyStore::for_component(
+            device.clone(),
+            programs.clone(),
+            (*execution).clone(),
+            ResourceDomainId::new("loaded-audio").unwrap(),
+            resources.ledgers().changes().clone(),
+            pools.clone(),
+        )
+        .unwrap();
+        crate::ComponentLoader::audio(store, definition.clone(), package.clone())
+            .unwrap_or_else(|error| panic!("{backend:?}: {error}"))
+    });
     let (mut domain, bindings) = ExecutorDomain::new(
         execution,
         definition.clone(),
@@ -1102,6 +1536,7 @@ fn bind_domain(
         resources,
         head_loader,
         vision_loader,
+        audio_loader,
         target,
         target_state,
         head_state,
@@ -1118,7 +1553,11 @@ fn bind_domain(
         .begin_host_backing()
         .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     if let Machine::Still = machine {
-        super::settle_ledgers(domain.domain.device(), domain.resources.ledgers(), &*reading);
+        super::settle_ledgers(
+            domain.domain.device(),
+            domain.resources.ledgers(),
+            &*reading,
+        );
     }
     (domain, bindings)
 }
@@ -1134,10 +1573,23 @@ fn price(
     planned: crate::ExecutionPlanDraft,
 ) -> Pricing {
     let backend = request.backend;
-    let pricing = Pricing { definition: request.definition.clone(), resident, planned, costs: crate::assessment::synthetic::costs() };
-    let pending = crate::assessment::PendingPrices::standing(crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required));
+    let pricing = Pricing {
+        definition: request.definition.clone(),
+        resident,
+        planned,
+        costs: crate::assessment::synthetic::costs(),
+    };
+    let pending = crate::assessment::PendingPrices::standing(
+        crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required),
+    );
     domain
-        .measure_load(pricing.measures(crate::assessment::Priced::Pending(pending.clone()), crate::assessment::Priced::Pending(pending)), bindings)
+        .measure_load(
+            pricing.measures(
+                crate::assessment::Priced::Pending(pending.clone()),
+                crate::assessment::Priced::Pending(pending),
+            ),
+            bindings,
+        )
         .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     pricing
 }

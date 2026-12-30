@@ -2,6 +2,7 @@
 pub struct CapabilityPlan {
     pub(super) max_draft_proposals: Option<u8>,
     pub(super) vision: bool,
+    pub(super) audio: bool,
 }
 
 /// The most proposals one round drafts, by any method: its verification
@@ -19,7 +20,9 @@ const _: () = assert!(
 /// class), up to what one verification carries beside its anchor
 /// ([`MAX_DRAFT_PROPOSALS`]).
 pub fn draft_proposals(draft: &magnitude_family_contracts::DraftDefinition) -> u8 {
-    draft.extended_max_proposals().min(u64::from(MAX_DRAFT_PROPOSALS)) as u8
+    draft
+        .extended_max_proposals()
+        .min(u64::from(MAX_DRAFT_PROPOSALS)) as u8
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +37,10 @@ pub enum PlannedMethod {
     /// carries at most `proposals` draft rows. Each block pass drafts a width
     /// of [`draft_ladder`] up to the policy's widest ([`Self::widest`]). All
     /// are fixed per load.
-    DFlash { proposals: u8, widths: DraftWidths },
+    DFlash {
+        proposals: u8,
+        widths: DraftWidths,
+    },
 }
 
 /// How a load's rounds choose their draft width.
@@ -191,7 +197,10 @@ impl PlannedMethod {
             | Self::DFlash {
                 widths: DraftWidths::Fixed(generated),
                 ..
-            } => (generated > 0).then_some(usize::from(generated)).into_iter().collect(),
+            } => (generated > 0)
+                .then_some(usize::from(generated))
+                .into_iter()
+                .collect(),
         };
         std::iter::once(0)
             .chain(widths.into_iter().map(|width| width as u64))
@@ -234,6 +243,10 @@ impl CapabilityPlan {
 
     pub fn supports_vision(&self) -> bool {
         self.vision
+    }
+
+    pub fn supports_audio(&self) -> bool {
+        self.audio
     }
 }
 

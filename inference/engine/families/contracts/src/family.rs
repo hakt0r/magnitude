@@ -7,8 +7,8 @@
 
 use crate::{ModelDefinition, ModelInputAdapter, SublayerIndex, TapPoint};
 use magnitude_artifacts::{
-    gguf::{Directory, Value},
     PackageIdentity, TokenId, UnsupportedReason,
+    gguf::{Directory, Value},
 };
 use std::{error, fmt};
 
@@ -58,7 +58,10 @@ impl FamilyError {
 
     pub fn unsupported(reasons: Vec<UnsupportedReason>, detail: impl Into<String>) -> Self {
         let detail = detail.into();
-        debug_assert!(!reasons.is_empty(), "a family refusal names no reason: {detail}");
+        debug_assert!(
+            !reasons.is_empty(),
+            "a family refusal names no reason: {detail}"
+        );
         Self { reasons, detail }
     }
 }
@@ -113,6 +116,19 @@ pub trait ModelFamily: Send + Sync {
         projector: Option<&Directory>,
         identity: PackageIdentity,
     ) -> Result<ModelDefinition, FamilyError>;
+
+    /// Build the definition with the package's optional audio component.
+    /// Families without audio accept the same target they always do.
+    fn inspect_with_audio(
+        &self,
+        target: &Directory,
+        projector: Option<&Directory>,
+        audio: Option<&Directory>,
+        identity: PackageIdentity,
+    ) -> Result<ModelDefinition, FamilyError> {
+        let _ = audio;
+        self.inspect(target, projector, identity)
+    }
 
     /// The adapter that turns tokens and prepared media into the closed
     /// numerical input contract, configured with the package's markers.

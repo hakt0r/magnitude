@@ -1,6 +1,6 @@
 use crate::{
-    gguf::{self, Directory, FileHeaders, GgufArtifact, HeaderSource, TensorDescriptor},
     ArtifactIdentity, Error, PackageIdentity, SplitError, TemplatePayload, TokenizerPayload,
+    gguf::{self, Directory, FileHeaders, GgufArtifact, HeaderSource, TensorDescriptor},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -63,6 +63,9 @@ pub struct PackageManifest {
     pub projector: Option<ComponentManifest>,
     /// A separate draft model, carrying its own component identity.
     pub draft: Option<ComponentManifest>,
+    /// The optional audio encoder component.
+    #[serde(default)]
+    pub audio: Option<ComponentManifest>,
 }
 
 /// Validated package metadata when tensor payloads have not been downloaded.
@@ -73,6 +76,8 @@ pub struct PackageHeaders {
     target: HeaderComponent,
     projector: Option<HeaderComponent>,
     draft: Option<(HeaderComponent, ArtifactIdentity)>,
+    audio: Option<HeaderComponent>,
+    audio_identity: Option<ArtifactIdentity>,
     identity: PackageIdentity,
 }
 
@@ -121,7 +126,25 @@ impl PackageHeaders {
     /// shard of a split GGUF) and an optional explicit projector header.
     /// No tensor payload is read or required to exist.
     pub fn open(target: impl AsRef<Path>, projector: Option<&Path>) -> Result<Self, Error> {
-        Self::open_from(target, projector, &FileHeaders)
+        Self::open_with_audio(target, projector, None)
+    }
+
+    /// Inspect a target, projector and optional audio component headers.
+    pub fn open_with_audio(
+        target: impl AsRef<Path>,
+        projector: Option<&Path>,
+        audio: Option<&Path>,
+    ) -> Result<Self, Error> {
+        Self::open_audio_from(target, projector, audio, &FileHeaders)
+    }
+
+    pub fn open_audio_from(
+        target: impl AsRef<Path>,
+        projector: Option<&Path>,
+        audio: Option<&Path>,
+        headers: &dyn HeaderSource,
+    ) -> Result<Self, Error> {
+        Self::open_shards_from_audio(&[target.as_ref().to_path_buf()], projector, audio, headers)
     }
 
     /// [`Self::open`] with headers from `headers`.
@@ -130,16 +153,13 @@ impl PackageHeaders {
         projector: Option<&Path>,
         headers: &dyn HeaderSource,
     ) -> Result<Self, Error> {
-        Self::open_shards_from(&[target.as_ref().to_path_buf()], projector, headers)
+        Self::open_shards_from_audio(&[target.as_ref().to_path_buf()], projector, None, headers)
     }
 
     /// Inspect a target's headers from its explicit shard paths (in shard
     /// order) and an optional explicit projector header. No tensor payload is
     /// read or required to exist.
-    pub fn open_shards(
-        target_shards: &[PathBuf],
-        projector: Option<&Path>,
-    ) -> Result<Self, Error> {
+    pub fn open_shards(target_shards: &[PathBuf], projector: Option<&Path>) -> Result<Self, Error> {
         Self::open_shards_from(target_shards, projector, &FileHeaders)
     }
 
@@ -147,6 +167,15 @@ impl PackageHeaders {
     pub fn open_shards_from(
         target_shards: &[PathBuf],
         projector: Option<&Path>,
+        headers: &dyn HeaderSource,
+    ) -> Result<Self, Error> {
+        Self::open_shards_from_audio(target_shards, projector, None, headers)
+    }
+
+    pub fn open_shards_from_audio(
+        target_shards: &[PathBuf],
+        projector: Option<&Path>,
+        audio: Option<&Path>,
         headers: &dyn HeaderSource,
     ) -> Result<Self, Error> {
         require_distinct_files(
@@ -165,16 +194,34 @@ impl PackageHeaders {
         let projector = projector
             .map(|projector| HeaderComponent::inspect(projector, headers))
             .transpose()?;
+        if let Some(audio) = audio {
+            let others = target
+                .files
+                .iter()
+                .chain(projector.iter().flat_map(|projector| &projector.files))
+                .map(|file| file.path.as_path());
+            require_distinct_files(others, [audio], headers, DISTINCT_AUDIO)?;
+        }
+        let audio = audio
+            .map(|audio| HeaderComponent::inspect(audio, headers))
+            .transpose()?;
         let identity = PackageIdentity {
             target: ArtifactIdentity::for_open(),
             projector: projector.as_ref().map(|_| ArtifactIdentity::for_open()),
         };
+        let audio_identity = Self::audio_identity_for(&audio);
         Ok(Self {
             target,
             projector,
             draft: None,
+            audio,
+            audio_identity,
             identity,
         })
+    }
+
+    fn audio_identity_for(audio: &Option<HeaderComponent>) -> Option<ArtifactIdentity> {
+        audio.as_ref().map(|_| ArtifactIdentity::for_open())
     }
 
     /// Inspect one component's headers from disk without attaching it to a
@@ -192,7 +239,11 @@ impl PackageHeaders {
     }
 
     /// [`Self::add_draft`] with the draft's header from `headers`.
-    pub fn add_draft_from(&mut self, draft: &Path, headers: &dyn HeaderSource) -> Result<(), Error> {
+    pub fn add_draft_from(
+        &mut self,
+        draft: &Path,
+        headers: &dyn HeaderSource,
+    ) -> Result<(), Error> {
         let component = HeaderComponent::inspect(draft, headers)?;
         self.add_preopened_draft_with(draft, component.directory, component.files, headers)
     }
@@ -223,7 +274,10 @@ impl PackageHeaders {
             .chain(self.projector.iter().flat_map(|projector| &projector.files))
             .map(|file| file.path.as_path());
         require_distinct_files(others, [draft], headers, DISTINCT_DRAFT)?;
-        self.draft = Some((HeaderComponent { directory, files }, ArtifactIdentity::for_open()));
+        self.draft = Some((
+            HeaderComponent { directory, files },
+            ArtifactIdentity::for_open(),
+        ));
         Ok(())
     }
 
@@ -239,6 +293,10 @@ impl PackageHeaders {
 
     pub fn draft(&self) -> Option<&Directory> {
         self.draft.as_ref().map(|(draft, _)| &draft.directory)
+    }
+
+    pub fn audio(&self) -> Option<&Directory> {
+        self.audio.as_ref().map(|audio| &audio.directory)
     }
 
     pub fn identity(&self) -> PackageIdentity {
@@ -261,6 +319,11 @@ impl PackageHeaders {
                 .draft
                 .as_ref()
                 .map(|(draft, identity)| draft.manifest(*identity)),
+            audio: self
+                .audio
+                .as_ref()
+                .zip(self.audio_identity)
+                .map(|(audio, identity)| audio.manifest(identity)),
         }
     }
 
@@ -277,6 +340,10 @@ impl PackageHeaders {
             draft: self
                 .draft
                 .map(|(draft, identity)| draft.into_manifest(identity)),
+            audio: self
+                .audio
+                .zip(self.audio_identity)
+                .map(|(audio, identity)| audio.into_manifest(identity)),
         }
     }
 }
@@ -293,6 +360,7 @@ pub struct Package {
     store: PathBuf,
     projector: Option<GgufArtifact>,
     draft: Option<GgufArtifact>,
+    audio: Option<GgufArtifact>,
     identity: PackageIdentity,
     tokenizer: TokenizerPayload,
     templates: TemplatePayload,
@@ -362,6 +430,7 @@ impl Package {
             store,
             projector,
             draft: None,
+            audio: None,
             identity,
             tokenizer,
             templates,
@@ -383,6 +452,16 @@ impl Package {
     /// the opened package carries the host's identities so both sides name
     /// the same package.
     pub fn open_manifest(manifest: &PackageManifest) -> Result<Self, Error> {
+        Self::open_manifest_with(manifest, None)
+    }
+
+    /// [`Self::open_manifest`] with an optional explicit audio component
+    /// path. A manifest that already names its audio component keeps it; an
+    /// explicit path attaches one to a manifest opened without it.
+    pub fn open_manifest_with(
+        manifest: &PackageManifest,
+        audio: Option<&Path>,
+    ) -> Result<Self, Error> {
         let target_shards: Vec<PathBuf> = manifest
             .target
             .files
@@ -414,10 +493,19 @@ impl Package {
         {
             admitted(artifact, component)?;
         }
-        if let (Some(artifact), Some(component)) =
-            (package.draft.as_mut(), manifest.draft.as_ref())
+        if let (Some(artifact), Some(component)) = (package.draft.as_mut(), manifest.draft.as_ref())
         {
             admitted(artifact, component)?;
+        }
+        match (&manifest.audio, audio) {
+            (Some(component), _) => {
+                package = package.with_audio(component.path())?;
+                if let Some(artifact) = package.audio.as_mut() {
+                    admitted(artifact, component)?;
+                }
+            }
+            (None, Some(audio)) => package = package.with_audio(audio)?,
+            (None, None) => {}
         }
         package.identity = manifest.identity;
         Ok(package)
@@ -431,6 +519,7 @@ impl Package {
             .target
             .sources()
             .chain(self.projector.iter().flat_map(GgufArtifact::sources))
+            .chain(self.audio.iter().flat_map(GgufArtifact::sources))
             .map(|source| source.path());
         require_distinct_files(
             others,
@@ -439,6 +528,25 @@ impl Package {
             DISTINCT_DRAFT,
         )?;
         self.draft = Some(draft);
+        Ok(self)
+    }
+
+    /// Add an audio encoder component to the package.
+    pub fn with_audio(mut self, audio: impl AsRef<Path>) -> Result<Self, Error> {
+        let audio = GgufArtifact::open(audio.as_ref())?;
+        let others = self
+            .target
+            .sources()
+            .chain(self.projector.iter().flat_map(GgufArtifact::sources))
+            .chain(self.draft.iter().flat_map(GgufArtifact::sources))
+            .map(|source| source.path());
+        require_distinct_files(
+            others,
+            audio.sources().map(|source| source.path()),
+            &FileHeaders,
+            DISTINCT_AUDIO,
+        )?;
+        self.audio = Some(audio);
         Ok(self)
     }
 
@@ -463,6 +571,10 @@ impl Package {
         self.draft.as_ref()
     }
 
+    pub fn audio(&self) -> Option<&GgufArtifact> {
+        self.audio.as_ref()
+    }
+
     pub fn identity(&self) -> PackageIdentity {
         self.identity
     }
@@ -481,12 +593,14 @@ impl Package {
             target: component_manifest(&self.target),
             projector: self.projector.as_ref().map(component_manifest),
             draft: self.draft.as_ref().map(component_manifest),
+            audio: self.audio.as_ref().map(component_manifest),
         }
     }
 }
 
 const DISTINCT_PROJECTOR: &str = "target and projector must be distinct package components";
 const DISTINCT_DRAFT: &str = "the draft must be a distinct package component";
+const DISTINCT_AUDIO: &str = "the audio component must be a distinct package component";
 
 /// Cross-platform underlying-file identity used for every duplicate-component
 /// check in this module: `(dev, ino)` on Unix, canonicalized and normalized
@@ -618,7 +732,9 @@ fn discover_projector(target: &Path) -> Result<Option<PathBuf>, Error> {
 #[cfg(test)]
 mod tests {
     use super::{Package, PackageHeaders};
-    use crate::gguf::{Encoding, Metadata, Scalar, StoredHeader, StoredMetadata, StoredType, Value, ValueType};
+    use crate::gguf::{
+        Encoding, Metadata, Scalar, StoredHeader, StoredMetadata, StoredType, Value, ValueType,
+    };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -792,40 +908,48 @@ mod tests {
         std::os::unix::fs::symlink(&target, &symlink).unwrap();
         std::fs::hard_link(&target, &hardlink).unwrap();
 
-        assert!(super::require_distinct_files(
-            [target.as_path()],
-            [other.as_path()],
-            &super::FileHeaders,
-            super::DISTINCT_PROJECTOR,
-        )
-        .is_ok());
-        assert!(super::require_distinct_files(
-            [target.as_path()],
-            [symlink.as_path()],
-            &super::FileHeaders,
-            super::DISTINCT_PROJECTOR,
-        )
-        .is_err());
-        assert!(super::require_distinct_files(
-            [target.as_path()],
-            [hardlink.as_path()],
-            &super::FileHeaders,
-            super::DISTINCT_PROJECTOR,
-        )
-        .is_err());
+        assert!(
+            super::require_distinct_files(
+                [target.as_path()],
+                [other.as_path()],
+                &super::FileHeaders,
+                super::DISTINCT_PROJECTOR,
+            )
+            .is_ok()
+        );
+        assert!(
+            super::require_distinct_files(
+                [target.as_path()],
+                [symlink.as_path()],
+                &super::FileHeaders,
+                super::DISTINCT_PROJECTOR,
+            )
+            .is_err()
+        );
+        assert!(
+            super::require_distinct_files(
+                [target.as_path()],
+                [hardlink.as_path()],
+                &super::FileHeaders,
+                super::DISTINCT_PROJECTOR,
+            )
+            .is_err()
+        );
         // Sibling discovery also skips hardlinks/symlinks pointing to target.
         assert_eq!(super::discover_projector(&target).unwrap(), None);
 
         // Fallback path identity still rejects duplicate virtual/missing paths.
         let missing = root.join("missing.gguf");
         let missing_dot = root.join(".").join("missing.gguf");
-        assert!(super::require_distinct_files(
-            [missing.as_path()],
-            [missing_dot.as_path()],
-            &super::FileHeaders,
-            super::DISTINCT_DRAFT,
-        )
-        .is_err());
+        assert!(
+            super::require_distinct_files(
+                [missing.as_path()],
+                [missing_dot.as_path()],
+                &super::FileHeaders,
+                super::DISTINCT_DRAFT,
+            )
+            .is_err()
+        );
 
         std::fs::remove_dir_all(&root).unwrap();
     }

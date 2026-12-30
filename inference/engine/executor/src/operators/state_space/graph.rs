@@ -10,7 +10,6 @@ use crate::operators::gated_delta::graph::{
 };
 use crate::operators::{InputForm, Join, RecurrentBank, split_bank};
 use crate::programs::graph::facts::Numbers;
-use seismic::Argument;
 use crate::programs::graph::{
     GraphError,
     draft::{ControlSource, GraphDraft},
@@ -24,6 +23,7 @@ use magnitude_family_contracts::{StateSpace, WeightKind, WeightRole, WeightScope
 use magnitude_kernels::{
     attention_output, attention_project, state_space_chunk, state_space_gate, state_space_step,
 };
+use seismic::Argument;
 use seismic::{Dim, Element, NativeGraph, NativePort, WorkflowTensor};
 
 /// A state-space block's entries; each projection's by row range.
@@ -187,10 +187,22 @@ pub(crate) fn state_space<'a, G: GraphDraft + 'a>(
     // The projection's other segments are absent, and so are their bounds
     // and scales.
     let absent = PackingBound::absent(graph, constants)?;
-    let projection_weight =
-        scaled_weight(graph, weights, scope, WeightKind::StateSpaceProjection, ports, constants)?;
-    let output_weight =
-        scaled_weight(graph, weights, scope, WeightKind::RecurrentOutput, ports, constants)?;
+    let projection_weight = scaled_weight(
+        graph,
+        weights,
+        scope,
+        WeightKind::StateSpaceProjection,
+        ports,
+        constants,
+    )?;
+    let output_weight = scaled_weight(
+        graph,
+        weights,
+        scope,
+        WeightKind::RecurrentOutput,
+        ports,
+        constants,
+    )?;
     let mut weight = |graph: &mut G, kind| weight(graph, weights, scope, kind, ports);
     let input_norm = weight(graph, WeightKind::InputNorm)?;
     let convolution = weight(graph, WeightKind::RecurrentConvolution)?;
@@ -363,13 +375,12 @@ mod tests {
         ActivationDType, ActivationFunction, Attention, AttentionGate, Block, Decoder,
         EmbeddingScale, EntryForm, ExitForm, ExitNorm, ExpertSelection, FamilyId, FeedForwardUp,
         HeadNorm, HistoryRows, HistorySource, ImportTransform, InputNorm, InputSemantics,
-        LatentExperts, MediaRowAttention, ModelDefinition, Operator, OutputForm,
-        OutputProjection, ProjectedRows, QueryKeys, QueryProjection, ResidualForm, RmsNorm, Rotary,
+        LatentExperts, MediaRowAttention, ModelDefinition, Operator, OutputForm, OutputProjection,
+        ProjectedRows, QueryKeys, QueryProjection, ResidualForm, RmsNorm, Rotary,
         RouteNormalization, RoutedFfn, Router, RouterInput, RowProducer, RowRounding,
-        TokenDomain,
-        ScaledActivations,
-        ScoreFunction, SharedExpert, SharedExpertGate, StateSpace, Sublayer, SublayerIndex,
-        ValueNorm, ValueSource, WeightDescriptor, WeightKind, WeightRole, WeightScope,
+        ScaledActivations, ScoreFunction, SharedExpert, SharedExpertGate, StateSpace, Sublayer,
+        SublayerIndex, TokenDomain, ValueNorm, ValueSource, WeightDescriptor, WeightKind,
+        WeightRole, WeightScope,
     };
     use magnitude_state::KvCodec;
     use seismic::BackendName;
@@ -415,12 +426,10 @@ mod tests {
                     stored(name.clone(), shape, Encoding::Nvfp4);
                     let scale_name = format!("{name}.scale");
                     stored(scale_name.clone(), scale, Encoding::F32);
-                    descriptor
-                        .transforms
-                        .push(ImportTransform::ScaleByTensor {
-                            tensor: scale_name,
-                            activations: ScaledActivations::Rounded,
-                        });
+                    descriptor.transforms.push(ImportTransform::ScaleByTensor {
+                        tensor: scale_name,
+                        activations: ScaledActivations::Rounded,
+                    });
                 }
                 None if shape.len() > 1 => stored(name, shape, Encoding::BF16),
                 None => stored(name, shape, Encoding::F32),
@@ -619,6 +628,7 @@ mod tests {
             },
             projector: None,
             draft: None,
+            audio: None,
         };
         (definition, manifest)
     }
@@ -771,7 +781,15 @@ mod tests {
             BackendName::Vulkan,
         ] {
             let layout = resident_layout(ExecutionPath::Native, backend);
-            let load = ModelLoadPlan::derive(&manifest, &definition, selection, layout, crate::PlannedMethod::Plain, crate::planning::fixtures::LIMITS).unwrap();
+            let load = ModelLoadPlan::derive(
+                &manifest,
+                &definition,
+                selection,
+                layout,
+                crate::PlannedMethod::Plain,
+                crate::planning::fixtures::LIMITS,
+            )
+            .unwrap();
             let extent = |scope, kind| {
                 let plan = load
                     .target()
@@ -918,8 +936,15 @@ mod tests {
                     .map(|call| (call.launches.kernel(), call.work.history))
                     .collect::<Vec<_>>()
             };
-            let unscaled_load =
-                ModelLoadPlan::derive(&unscaled_manifest, &unscaled, selection, layout, crate::PlannedMethod::Plain, crate::planning::fixtures::LIMITS).unwrap();
+            let unscaled_load = ModelLoadPlan::derive(
+                &unscaled_manifest,
+                &unscaled,
+                selection,
+                layout,
+                crate::PlannedMethod::Plain,
+                crate::planning::fixtures::LIMITS,
+            )
+            .unwrap();
             assert_eq!(shape(&definition, &load), shape(&unscaled, &unscaled_load));
         }
     }
