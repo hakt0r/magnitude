@@ -471,6 +471,7 @@ pub(crate) fn declared_model(
         head: None,
         vision: None,
         audio: None,
+        tts: None,
         draft: None,
     };
     let manifest = PackageManifest {
@@ -486,6 +487,7 @@ pub(crate) fn declared_model(
         projector: None,
         draft: None,
         audio: None,
+        tts: None,
     };
     (definition, manifest)
 }

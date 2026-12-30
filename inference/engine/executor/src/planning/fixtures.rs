@@ -148,6 +148,7 @@ pub(crate) fn fixture_definition_of(hidden: u64) -> ModelDefinition {
         head: None,
         vision: None,
         audio: None,
+        tts: None,
         draft: None,
     }
 }
@@ -277,6 +278,8 @@ pub(crate) fn fixture_manifest(definition: &ModelDefinition) -> PackageManifest 
         },
         projector: None,
         draft: None,
+        audio: None,
+        tts: None,
     }
 }
 

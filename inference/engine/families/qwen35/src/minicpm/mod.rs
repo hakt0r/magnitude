@@ -2,7 +2,9 @@
 //! input interpretation.
 pub mod audio;
 pub mod inputs;
+pub mod tts;
 pub use audio::describe_audio;
+pub use tts::describe_tts;
 
 use crate::{Error, invalid};
 use magnitude_artifacts::gguf::Directory;

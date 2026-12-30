@@ -135,8 +135,20 @@ pub fn interpret_target(
     audio: Option<&Directory>,
     identity: PackageIdentity,
 ) -> Result<InterpretedTarget, UnsupportedModel> {
-    let bound = projector
-        .map(|projector| family.inspect_with_audio(target, Some(projector), audio, identity));
+    interpret_target_with_tts(family, target, projector, audio, None, identity)
+}
+
+pub fn interpret_target_with_tts(
+    family: &dyn ModelFamily,
+    target: &Directory,
+    projector: Option<&Directory>,
+    audio: Option<&Directory>,
+    tts: Option<&Directory>,
+    identity: PackageIdentity,
+) -> Result<InterpretedTarget, UnsupportedModel> {
+    let bound = projector.map(|projector| {
+        family.inspect_with_components(target, Some(projector), audio, tts, identity)
+    });
     let refusal = match bound {
         Some(Ok(definition)) => {
             return Ok(InterpretedTarget {
@@ -150,7 +162,7 @@ pub fn interpret_target(
         )),
         None => None,
     };
-    let definition = family.inspect_with_audio(target, None, audio, identity)?;
+    let definition = family.inspect_with_components(target, None, audio, tts, identity)?;
     Ok(InterpretedTarget {
         definition,
         projector_unavailable: refusal,
@@ -212,11 +224,12 @@ pub fn package_definition(
 ) -> Result<(&'static dyn ModelFamily, AdmittedDefinition), ResolveError> {
     let target = package.target().directory();
     let family = families::recognize(target).map_err(ResolveError::Unsupported)?;
-    let interpreted = interpret_target(
+    let interpreted = interpret_target_with_tts(
         family,
         target,
         package.projector().map(|projector| projector.directory()),
         package.audio().map(|audio| audio.directory()),
+        package.tts().map(|tts| tts.directory()),
         package.identity(),
     )
     .map_err(ResolveError::Unsupported)?;

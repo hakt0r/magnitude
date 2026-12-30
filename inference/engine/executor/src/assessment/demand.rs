@@ -1287,6 +1287,7 @@ pub(crate) mod tests {
             decoder,
             head: None,
             audio: None,
+            tts: None,
             draft: None,
             vision: None,
         };

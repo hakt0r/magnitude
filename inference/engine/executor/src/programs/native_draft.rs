@@ -7278,6 +7278,7 @@ mod composition_tests {
             head: None,
             vision: None,
             audio: None,
+            tts: None,
             draft: Some(DraftDefinition {
                 method: DraftMethod::DSpark {
                     markov: MarkovHead::Bilinear {
@@ -7402,6 +7403,8 @@ mod composition_tests {
             target: make_manifest(target_weights, "deepseek41-target.gguf", 41),
             projector: None,
             draft: Some(make_manifest(draft_weights, "deepseek41-dspark.gguf", 42)),
+            audio: None,
+            tts: None,
         };
         (definition, manifest)
     }
@@ -7650,6 +7653,8 @@ mod composition_tests {
             target: make_manifest(target_weights, "qwen4-target.gguf", 51),
             projector: None,
             draft: Some(make_manifest(draft_weights, "qwen4-dflash.gguf", 52)),
+            audio: None,
+            tts: None,
         };
 
         let (load, state, _) = setup_draft_fixture(&definition, &manifest, 8);

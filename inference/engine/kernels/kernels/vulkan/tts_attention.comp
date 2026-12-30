@@ -1,0 +1,77 @@
+// tts_attention: one workgroup per head; each invocation owns one column of
+// the attention output. Scores are staged in shared memory, the maximum in
+// shared slot T.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+
+#define QUERY_KIND ELEMENT_OF(SEISMIC_QUERY)
+#define KEY_KIND ELEMENT_OF(SEISMIC_KEY)
+#define VALUE_KIND ELEMENT_OF(SEISMIC_VALUE)
+
+void tts_attention() {
+    const uint head = gl_WorkGroupID.x;
+    const uint tid = gl_LocalInvocationIndex;
+    const uint width = uint(SEISMIC_DIM_W);
+    const uint tokens = uint(SEISMIC_DIM_T);
+    const int at_raw = element_i32_at(SEISMIC_PTR(SEISMIC_BUFFER_POSITIONS));
+    const uint at = uint(at_raw);
+    const uint limit = at + 1u;
+    const float scale = element_word_f32(SEISMIC_PARAM_SCALE);
+    const Out key_history = SEISMIC_OUT_KEY_HISTORY;
+    const Out value_history = SEISMIC_OUT_VALUE_HISTORY;
+    const uint64_t history = (uint64_t(at) * uint64_t(SEISMIC_DIM_H) + uint64_t(head))
+        * uint64_t(width);
+    const uint64_t query_base = SEISMIC_PTR(SEISMIC_BUFFER_QUERY)
+        + uint64_t(head) * SEISMIC_QUERY_STRIDE_0 * uint64_t(ELEMENT_BYTES(QUERY_KIND));
+    const uint64_t key_base = SEISMIC_PTR(SEISMIC_BUFFER_KEY)
+        + uint64_t(head) * SEISMIC_KEY_STRIDE_0 * uint64_t(ELEMENT_BYTES(KEY_KIND));
+    const uint64_t value_base = SEISMIC_PTR(SEISMIC_BUFFER_VALUE)
+        + uint64_t(head) * SEISMIC_VALUE_STRIDE_0 * uint64_t(ELEMENT_BYTES(VALUE_KIND));
+    const uint64_t query_stride = SEISMIC_QUERY_STRIDE_1 * uint64_t(ELEMENT_BYTES(QUERY_KIND));
+    const uint64_t key_stride = SEISMIC_KEY_STRIDE_1 * uint64_t(ELEMENT_BYTES(KEY_KIND));
+    const uint64_t value_stride = SEISMIC_VALUE_STRIDE_1 * uint64_t(ELEMENT_BYTES(VALUE_KIND));
+    out_put(key_history, history + uint64_t(tid),
+        element_at(KEY_KIND, key_base, uint64_t(tid) * SEISMIC_KEY_STRIDE_1));
+    out_put(value_history, history + uint64_t(tid),
+        element_at(VALUE_KIND, value_base, uint64_t(tid) * SEISMIC_VALUE_STRIDE_1));
+    for (uint base = 0u; base < limit; base += width) {
+        const uint token = base + tid;
+        if (token < limit) {
+            float dot = 0.0;
+            const uint64_t history_row = (uint64_t(token) * uint64_t(SEISMIC_DIM_H) + uint64_t(head))
+                * uint64_t(width);
+            for (uint col = 0u; col < width; ++col) {
+                const float q = element_at(QUERY_KIND, query_base, uint64_t(col) * SEISMIC_QUERY_STRIDE_1);
+                const float k = token == at
+                    ? element_at(KEY_KIND, key_base, uint64_t(col) * SEISMIC_KEY_STRIDE_1)
+                    : out_at(key_history, history_row + uint64_t(col));
+                dot = seismic_fma_rn(q, k, dot);
+            }
+            seismic_shared_f32[token] = dot * scale;
+        }
+    }
+    barrier();
+    if (tid == 0u) {
+        float maximum = uintBitsToFloat(0xff800000u);
+        for (uint token = 0u; token < limit; ++token)
+            maximum = max(maximum, seismic_shared_f32[token]);
+        seismic_shared_f32[tokens] = maximum;
+    }
+    barrier();
+    const float maximum = seismic_shared_f32[tokens];
+    float total = 0.0;
+    float accumulated = 0.0;
+    for (uint token = 0u; token < limit; ++token) {
+        const float weight = precise_exp(seismic_shared_f32[token] - maximum);
+        total += weight;
+        const uint64_t history_row = (uint64_t(token) * uint64_t(SEISMIC_DIM_H) + uint64_t(head))
+            * uint64_t(width);
+        const float v = token == at
+            ? element_at(VALUE_KIND, value_base, uint64_t(tid) * SEISMIC_VALUE_STRIDE_1)
+            : out_at(value_history, history_row + uint64_t(tid));
+        accumulated = seismic_fma_rn(weight, v, accumulated);
+    }
+    out_put(SEISMIC_RESULT_0_OUT,
+        uint64_t(head) * SEISMIC_RESULT_0_STRIDE_0 + uint64_t(tid) * SEISMIC_RESULT_0_STRIDE_1,
+        seismic_div_rn(accumulated, total));
+}

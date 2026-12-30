@@ -66,6 +66,9 @@ pub struct PackageManifest {
     /// The optional audio encoder component.
     #[serde(default)]
     pub audio: Option<ComponentManifest>,
+    /// The optional TTS decoder component.
+    #[serde(default)]
+    pub tts: Option<ComponentManifest>,
 }
 
 /// Validated package metadata when tensor payloads have not been downloaded.
@@ -78,6 +81,8 @@ pub struct PackageHeaders {
     draft: Option<(HeaderComponent, ArtifactIdentity)>,
     audio: Option<HeaderComponent>,
     audio_identity: Option<ArtifactIdentity>,
+    tts: Option<HeaderComponent>,
+    tts_identity: Option<ArtifactIdentity>,
     identity: PackageIdentity,
 }
 
@@ -178,6 +183,17 @@ impl PackageHeaders {
         audio: Option<&Path>,
         headers: &dyn HeaderSource,
     ) -> Result<Self, Error> {
+        Self::open_shards_from_components(target_shards, projector, audio, None, headers)
+    }
+
+    /// Inspect a target's headers and its optional audio and TTS components.
+    pub fn open_shards_from_components(
+        target_shards: &[PathBuf],
+        projector: Option<&Path>,
+        audio: Option<&Path>,
+        tts: Option<&Path>,
+        headers: &dyn HeaderSource,
+    ) -> Result<Self, Error> {
         require_distinct_files(
             target_shards.iter().map(PathBuf::as_path),
             projector,
@@ -205,23 +221,42 @@ impl PackageHeaders {
         let audio = audio
             .map(|audio| HeaderComponent::inspect(audio, headers))
             .transpose()?;
+        if let Some(tts) = tts {
+            let others = target
+                .files
+                .iter()
+                .chain(projector.iter().flat_map(|projector| &projector.files))
+                .chain(audio.iter().flat_map(|audio| &audio.files))
+                .map(|file| file.path.as_path());
+            require_distinct_files(others, [tts], headers, DISTINCT_TTS)?;
+        }
+        let tts = tts
+            .map(|tts| HeaderComponent::inspect(tts, headers))
+            .transpose()?;
         let identity = PackageIdentity {
             target: ArtifactIdentity::for_open(),
             projector: projector.as_ref().map(|_| ArtifactIdentity::for_open()),
         };
         let audio_identity = Self::audio_identity_for(&audio);
+        let tts_identity = Self::tts_identity_for(&tts);
         Ok(Self {
             target,
             projector,
             draft: None,
             audio,
             audio_identity,
+            tts,
+            tts_identity,
             identity,
         })
     }
 
     fn audio_identity_for(audio: &Option<HeaderComponent>) -> Option<ArtifactIdentity> {
         audio.as_ref().map(|_| ArtifactIdentity::for_open())
+    }
+
+    fn tts_identity_for(tts: &Option<HeaderComponent>) -> Option<ArtifactIdentity> {
+        tts.as_ref().map(|_| ArtifactIdentity::for_open())
     }
 
     /// Inspect one component's headers from disk without attaching it to a
@@ -299,6 +334,10 @@ impl PackageHeaders {
         self.audio.as_ref().map(|audio| &audio.directory)
     }
 
+    pub fn tts(&self) -> Option<&Directory> {
+        self.tts.as_ref().map(|tts| &tts.directory)
+    }
+
     pub fn identity(&self) -> PackageIdentity {
         self.identity
     }
@@ -324,6 +363,11 @@ impl PackageHeaders {
                 .as_ref()
                 .zip(self.audio_identity)
                 .map(|(audio, identity)| audio.manifest(identity)),
+            tts: self
+                .tts
+                .as_ref()
+                .zip(self.tts_identity)
+                .map(|(tts, identity)| tts.manifest(identity)),
         }
     }
 
@@ -344,6 +388,10 @@ impl PackageHeaders {
                 .audio
                 .zip(self.audio_identity)
                 .map(|(audio, identity)| audio.into_manifest(identity)),
+            tts: self
+                .tts
+                .zip(self.tts_identity)
+                .map(|(tts, identity)| tts.into_manifest(identity)),
         }
     }
 }
@@ -361,6 +409,7 @@ pub struct Package {
     projector: Option<GgufArtifact>,
     draft: Option<GgufArtifact>,
     audio: Option<GgufArtifact>,
+    tts: Option<GgufArtifact>,
     identity: PackageIdentity,
     tokenizer: TokenizerPayload,
     templates: TemplatePayload,
@@ -431,6 +480,7 @@ impl Package {
             projector,
             draft: None,
             audio: None,
+            tts: None,
             identity,
             tokenizer,
             templates,
@@ -461,6 +511,14 @@ impl Package {
     pub fn open_manifest_with(
         manifest: &PackageManifest,
         audio: Option<&Path>,
+    ) -> Result<Self, Error> {
+        Self::open_manifest_with_tts(manifest, audio, None)
+    }
+
+    pub fn open_manifest_with_tts(
+        manifest: &PackageManifest,
+        audio: Option<&Path>,
+        tts: Option<&Path>,
     ) -> Result<Self, Error> {
         let target_shards: Vec<PathBuf> = manifest
             .target
@@ -507,6 +565,16 @@ impl Package {
             (None, Some(audio)) => package = package.with_audio(audio)?,
             (None, None) => {}
         }
+        match (&manifest.tts, tts) {
+            (Some(component), _) => {
+                package = package.with_tts(component.path())?;
+                if let Some(artifact) = package.tts.as_mut() {
+                    admitted(artifact, component)?;
+                }
+            }
+            (None, Some(tts)) => package = package.with_tts(tts)?,
+            (None, None) => {}
+        }
         package.identity = manifest.identity;
         Ok(package)
     }
@@ -520,6 +588,7 @@ impl Package {
             .sources()
             .chain(self.projector.iter().flat_map(GgufArtifact::sources))
             .chain(self.audio.iter().flat_map(GgufArtifact::sources))
+            .chain(self.tts.iter().flat_map(GgufArtifact::sources))
             .map(|source| source.path());
         require_distinct_files(
             others,
@@ -539,6 +608,7 @@ impl Package {
             .sources()
             .chain(self.projector.iter().flat_map(GgufArtifact::sources))
             .chain(self.draft.iter().flat_map(GgufArtifact::sources))
+            .chain(self.tts.iter().flat_map(GgufArtifact::sources))
             .map(|source| source.path());
         require_distinct_files(
             others,
@@ -547,6 +617,26 @@ impl Package {
             DISTINCT_AUDIO,
         )?;
         self.audio = Some(audio);
+        Ok(self)
+    }
+
+    /// Add a TTS decoder component to the package.
+    pub fn with_tts(mut self, tts: impl AsRef<Path>) -> Result<Self, Error> {
+        let tts = GgufArtifact::open(tts.as_ref())?;
+        let others = self
+            .target
+            .sources()
+            .chain(self.projector.iter().flat_map(GgufArtifact::sources))
+            .chain(self.draft.iter().flat_map(GgufArtifact::sources))
+            .chain(self.audio.iter().flat_map(GgufArtifact::sources))
+            .map(|source| source.path());
+        require_distinct_files(
+            others,
+            tts.sources().map(|source| source.path()),
+            &FileHeaders,
+            DISTINCT_TTS,
+        )?;
+        self.tts = Some(tts);
         Ok(self)
     }
 
@@ -575,6 +665,10 @@ impl Package {
         self.audio.as_ref()
     }
 
+    pub fn tts(&self) -> Option<&GgufArtifact> {
+        self.tts.as_ref()
+    }
+
     pub fn identity(&self) -> PackageIdentity {
         self.identity
     }
@@ -594,6 +688,7 @@ impl Package {
             projector: self.projector.as_ref().map(component_manifest),
             draft: self.draft.as_ref().map(component_manifest),
             audio: self.audio.as_ref().map(component_manifest),
+            tts: self.tts.as_ref().map(component_manifest),
         }
     }
 }
@@ -601,6 +696,7 @@ impl Package {
 const DISTINCT_PROJECTOR: &str = "target and projector must be distinct package components";
 const DISTINCT_DRAFT: &str = "the draft must be a distinct package component";
 const DISTINCT_AUDIO: &str = "the audio component must be a distinct package component";
+const DISTINCT_TTS: &str = "the TTS component must be a distinct package component";
 
 /// Cross-platform underlying-file identity used for every duplicate-component
 /// check in this module: `(dev, ino)` on Unix, canonicalized and normalized

@@ -5891,6 +5891,8 @@ mod tests {
             },
             projector: None,
             draft: None,
+            audio: None,
+            tts: None,
         };
         // The limits the engine plans a load of 512 prefill rows with
         // (`resource_limits`): `decode` rows a decode step, `exported` rows
@@ -10352,6 +10354,8 @@ mod tests {
             target: make_component("target.gguf", 7, target_weights),
             projector: None,
             draft: Some(make_component("draft.gguf", 9, draft_weights)),
+            audio: None,
+            tts: None,
         };
 
         // Windows AMD Vulkan topology with 2 GiB max_allocation_bytes (exact Issue #355 ceiling).

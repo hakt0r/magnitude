@@ -22,6 +22,8 @@ mod draft;
 mod family;
 mod images;
 mod inputs;
+mod tts;
+mod tts_types;
 mod vision;
 pub use decoder::{
     ActivationFunction, Attention, AttentionGate, AttentionSinks, Block, BlockAttentionInput,
@@ -52,6 +54,7 @@ pub use audio::{
     AudioTail, AudioWeight,
 };
 pub use audio_input::{audio_clip_identity, AudioContextMeta, PreparedAudioInput};
+pub use tts::{TtsDescription, TtsLayer, TtsLinear};
 pub use draft::{
     Affine, AffinePart, BlockAttention, BlockConvolutions, BlockLayout, CORRECTOR_FEATURES,
     CandidateCorrector, CandidateSelector, CenteredNorm, ConfidenceHead, CorrectorLayer,
@@ -1520,6 +1523,8 @@ pub struct ModelDefinition {
     pub vision: Option<Box<VisionDescription>>,
     /// The package's optional audio encoder component.
     pub audio: Option<Box<AudioDescription>>,
+    /// The package's optional TTS decoder component.
+    pub tts: Option<Box<TtsDescription>>,
     /// The package's separate draft component.
     pub draft: Option<DraftDefinition>,
 }
@@ -1547,6 +1552,14 @@ impl ModelDefinition {
             if audio.output_hidden != self.decoder.hidden {
                 return Err(DefinitionError::new(
                     "audio features must have the decoder's width",
+                ));
+            }
+        }
+        if let Some(tts) = &self.tts {
+            tts.validate()?;
+            if tts.projector_inputs() != self.decoder.hidden {
+                return Err(DefinitionError::new(
+                    "the TTS semantic projector must read the decoder's width",
                 ));
             }
         }
@@ -1778,6 +1791,7 @@ mod tests {
             head: None,
             vision: None,
             audio: None,
+            tts: None,
             draft: None,
         }
     }
@@ -3540,6 +3554,7 @@ mod tests {
             head: None,
             vision: None,
             audio: None,
+            tts: None,
             draft: None,
         };
         assert_eq!(model.decoder.active_vocabulary(), UNPADDED);

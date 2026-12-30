@@ -2252,6 +2252,7 @@ mod tests {
             },
             head: None,
             audio: None,
+            tts: None,
             draft: None,
             vision: None,
         };
@@ -2403,6 +2404,7 @@ mod tests {
                 },
                 head: None,
                 audio: None,
+                tts: None,
                 draft: None,
                 vision: None,
             };
@@ -3223,6 +3225,7 @@ mod tests {
             },
             head: None,
             audio: None,
+            tts: None,
             draft: None,
             vision: None,
         };
@@ -3433,6 +3436,7 @@ mod tests {
             },
             head: None,
             audio: None,
+            tts: None,
             draft: None,
             vision: None,
         };

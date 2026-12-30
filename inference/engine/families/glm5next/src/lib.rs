@@ -674,6 +674,7 @@ pub fn inspect_components(
         head,
         vision,
         audio: None,
+        tts: None,
         draft: None,
     };
     m.finish()?;

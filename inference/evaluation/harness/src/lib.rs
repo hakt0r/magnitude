@@ -62,6 +62,7 @@ pub fn host(artifacts: &ArtifactsFile) -> Result<HostArtifacts, String> {
         projector: ProjectorSelection::Disabled,
         draft: None,
         audio: None,
+        tts: None,
     })
     .map_err(|error| error.to_string())
 }

@@ -1,0 +1,121 @@
+# MiniCPM-o TTS operators: the Llama half-split rotary embedding, causal
+# single-row attention over a persistent KV cache and the semantic-condition
+# merge. The Llama projections, RMS norms, SwiGLU gate multiply and embedding
+# gathers are the audio, vision and target entries (`audio_linear`,
+# `vision_norm`, `vision_linear`, `embedding_rows`).
+
+# The Llama half-split rotary embedding of one head row: pair `p` turns
+# columns `p` and `p + P` by `position * base^(-2p / W)`. `log_base` is
+# `ln(base)`.
+fn tts_rope[H, W](x: &tensor[H, W] A, positions: &tensor[1] i32, log_base: f32)
+    -> tensor[H, W] A where W % 2 == 0 and W >= 2:
+    let mut result = tensor[H, W] A
+    let pairs = W / 2
+    let position = f32(positions[0])
+    for head in 0..H:
+        for pair in 0..pairs:
+            let angle = position * exp(-log_base * f32(2 * pair) / f32(W))
+            let cosine = cos(angle)
+            let sine = sin(angle)
+            let first = f32(x[head, pair])
+            let second = f32(x[head, pair + pairs])
+            result[head, pair] = first * cosine - second * sine
+            result[head, pair + pairs] = second * cosine + first * sine
+    return result
+
+native tts_rope for vulkan from "vulkan/tts_rope.comp":
+    static (H, W)
+    launch tts_rope:
+        threadgroups (ceil_div(H * (W / 2), 256), 1, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native tts_rope for cpu from "cpu/tts_rope.rs":
+    launch tts_rope:
+        threadgroups (H, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+        shared_bytes (2 * W * 4)
+
+# One causal attention row at absolute `positions[0]`: the fresh key and value
+# are appended to the history at that row and the query attends history rows
+# `0..=position` (the fresh row read from the inputs, not the history this
+# launch writes).
+fn tts_attention[H, W, T](query: &tensor[H, W] A, key: &tensor[H, W] A,
+    value: &tensor[H, W] A, key_history: &mut tensor[T, H, W] A,
+    value_history: &mut tensor[T, H, W] A, positions: &tensor[1] i32,
+    scale: f32) -> tensor[H, W] A:
+    let at = positions[0]
+    let mut result = tensor[H, W] A
+    for head in 0..H:
+        for col in 0..W:
+            key_history[at, head, col] = key[head, col]
+            value_history[at, head, col] = value[head, col]
+        let mut scores = tensor[T] f32
+        for token in 0..T:
+            scores[token] = -inf
+        let mut maximum = -inf
+        for token in 0..T:
+            if token <= at:
+                let mut dot = f32(0.0)
+                for col in 0..W:
+                    dot = fma(f32(query[head, col]), f32(key_history[token, head, col]), dot)
+                scores[token] = dot * scale
+                maximum = max(maximum, scores[token])
+        let mut total = f32(0.0)
+        let mut accumulated = tensor[W] f32
+        for col in 0..W:
+            accumulated[col] = 0.0
+        for token in 0..T:
+            if token <= at:
+                let weight = exp(scores[token] - maximum)
+                total = total + weight
+                for col in 0..W:
+                    accumulated[col] = fma(weight, f32(value_history[token, head, col]), accumulated[col])
+        for col in 0..W:
+            result[head, col] = accumulated[col] / total
+    return result
+
+native tts_attention for vulkan from "vulkan/tts_attention.comp":
+    static (H, W, T)
+    where W % 64 == 0 and (T + 1) * 4 <= device.shared_bytes_per_group
+    launch tts_attention:
+        threadgroups (H, 1, 1)
+        threads_per_threadgroup (W, 1, 1)
+        shared_bytes ((T + 1) * 4)
+
+native tts_attention for cpu from "cpu/tts_attention.rs":
+    launch tts_attention:
+        threadgroups (H, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+        shared_bytes ((T + 5 * W) * 4)
+
+# The semantic condition row: `embeds[row] + normalize(projected[row])` for a
+# spoken row (`spoken[row] != 0`), else `embeds[row]`. The L2 norm clamps its
+# denominator below at `epsilon`.
+fn tts_condition_add[M, D](projected: &tensor[M, D] f32,
+    embeds: &tensor[M, D] A, spoken: &tensor[M] i32, epsilon: f32)
+    -> tensor[M, D] f32:
+    let mut result = tensor[M, D] f32
+    for row in 0..M:
+        if spoken[row] != 0:
+            let mut squares = f32(0.0)
+            for col in 0..D:
+                squares = fma(projected[row, col], projected[row, col], squares)
+            let norm = max(sqrt(squares), epsilon)
+            for col in 0..D:
+                result[row, col] = f32(embeds[row, col]) + projected[row, col] / norm
+        else:
+            for col in 0..D:
+                result[row, col] = f32(embeds[row, col])
+    return result
+
+native tts_condition_add for vulkan from "vulkan/tts_condition_add.comp":
+    static (M, D)
+    launch tts_condition_add:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+native tts_condition_add for cpu from "cpu/tts_condition_add.rs":
+    launch tts_condition_add:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+        shared_bytes (D * 4)

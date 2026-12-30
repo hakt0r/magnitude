@@ -3975,6 +3975,11 @@ fn assemble_domain(
         request_slot,
     )
     .map_err(|error| domain_refused(error, &startup.ledgers))?;
+    if manifest.definition.tts.is_some() {
+        domain
+            .attach_tts(package.clone())
+            .map_err(|error| internal(error.to_string()))?;
+    }
     report_load_phase("state and domain allocation", &mut phase_started);
     report_load_memory("domain allocated", &device);
     // Release any remaining pre-claimed drafter reserve into the ledger.

@@ -1,0 +1,34 @@
+// tts_rope: one invocation per (head, pair), rotating the two columns of the
+// pair at the row's position.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+#include "lib/core/rotary.glsl"
+
+#define X_KIND ELEMENT_OF(SEISMIC_X)
+
+void tts_rope() {
+    const uint index = gl_GlobalInvocationID.x;
+    const uint pairs = uint(SEISMIC_DIM_W) / 2u;
+    const uint total = uint(SEISMIC_DIM_H) * pairs;
+    if (index >= total)
+        return;
+    const uint head = index / pairs;
+    const uint pair = index % pairs;
+    const float position = float(element_i32_at(SEISMIC_PTR(SEISMIC_BUFFER_POSITIONS)));
+    const float log_base = element_word_f32(SEISMIC_PARAM_LOG_BASE);
+    const float width = float(SEISMIC_DIM_W);
+    const float angle = position * precise_exp(seismic_div_rn(-log_base * float(2u * pair), width));
+    float cosine;
+    const float sine = rotary_sincos(angle, cosine);
+    const uint64_t base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+    const uint64_t first = uint64_t(head) * SEISMIC_X_STRIDE_0 + uint64_t(pair) * SEISMIC_X_STRIDE_1;
+    const uint64_t second = uint64_t(head) * SEISMIC_X_STRIDE_0
+        + (uint64_t(pair) + uint64_t(pairs)) * SEISMIC_X_STRIDE_1;
+    const float a = element_at(X_KIND, base, first);
+    const float b = element_at(X_KIND, base, second);
+    const uint64_t out_row = uint64_t(head) * SEISMIC_RESULT_0_STRIDE_0;
+    out_put(SEISMIC_RESULT_0_OUT, out_row + uint64_t(pair) * SEISMIC_RESULT_0_STRIDE_1,
+        a * cosine - b * sine);
+    out_put(SEISMIC_RESULT_0_OUT, out_row + (uint64_t(pair) + uint64_t(pairs)) * SEISMIC_RESULT_0_STRIDE_1,
+        b * cosine + a * sine);
+}

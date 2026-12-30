@@ -4189,6 +4189,7 @@ mod tests {
             decoder: decoder.clone(),
             head: None,
             audio: None,
+            tts: None,
             draft: None,
             vision: None,
         };

@@ -86,6 +86,7 @@ mod windowed_conveyor_tests;
 mod test_support;
 mod operation;
 pub use operation::LaunchWork;
+pub use tts::{TtsChunk, TtsChunkInput, TtsConditionToken, TtsSampling};
 mod operators;
 mod planning;
 pub mod programs;
@@ -93,9 +94,10 @@ mod progressive;
 mod shortlist;
 mod slot_directory;
 mod storage_thread;
-mod two_row;
 mod stored_table;
 mod streamed_table;
+mod tts;
+mod two_row;
 pub use programs::{
     AudioProgram, Chain, CommitSpan, CompletedAudioWork, CompletedHeadWork, CompletedImportWork,
     CompletedStateWork, CompletedTargetWork, CompletedVisionWork, GraphError, HeadProgram,

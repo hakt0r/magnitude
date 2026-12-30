@@ -207,6 +207,7 @@ fn routed_mtp_fixture() -> (ModelDefinition, PackageManifest) {
         head: Some(head),
         vision: None,
         audio: None,
+        tts: None,
         draft: None,
     };
 
@@ -244,6 +245,7 @@ fn routed_mtp_fixture() -> (ModelDefinition, PackageManifest) {
         projector: None,
         draft: None,
         audio: None,
+        tts: None,
     };
     (definition, manifest)
 }

@@ -76,10 +76,11 @@ pub fn recognize(directory: &Directory) -> Result<Architecture, Error> {
 }
 
 pub fn inspect_package(package: &Package) -> Result<ModelDefinition, Error> {
-    inspect_components_with(
+    inspect_components_with_tts(
         package.target().directory(),
         package.projector().map(|projector| projector.directory()),
         package.audio().map(|audio| audio.directory()),
+        package.tts().map(|tts| tts.directory()),
         package.identity(),
     )
 }
@@ -148,6 +149,17 @@ pub fn inspect_components_with(
     directory: &Directory,
     projector: Option<&Directory>,
     audio: Option<&Directory>,
+    identity: PackageIdentity,
+) -> Result<ModelDefinition, Error> {
+    inspect_components_with_tts(directory, projector, audio, None, identity)
+}
+
+/// Inspect a target with optional vision, audio encoder and TTS components.
+pub fn inspect_components_with_tts(
+    directory: &Directory,
+    projector: Option<&Directory>,
+    audio: Option<&Directory>,
+    tts: Option<&Directory>,
     identity: PackageIdentity,
 ) -> Result<ModelDefinition, Error> {
     let architecture = recognize(directory)?;
@@ -249,6 +261,7 @@ pub fn inspect_components_with(
     let audio = audio
         .map(|audio| minicpm::audio::describe_audio(audio))
         .transpose()?;
+    let tts = tts.map(minicpm::tts::describe_tts).transpose()?;
     let definition = ModelDefinition {
         family: FamilyId(family_id.into()),
         artifact_identity: identity,
@@ -277,6 +290,7 @@ pub fn inspect_components_with(
         head,
         vision,
         audio,
+        tts,
         draft: None,
     };
     definition

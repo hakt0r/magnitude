@@ -492,6 +492,7 @@ fn configured(
             projector: ProjectorSelection::Disabled,
             draft: None,
             audio: None,
+            tts: None,
         },
         model: policy,
         context_tokens,

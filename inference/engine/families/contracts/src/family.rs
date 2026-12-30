@@ -130,6 +130,20 @@ pub trait ModelFamily: Send + Sync {
         self.inspect(target, projector, identity)
     }
 
+    /// Build the definition with the package's optional audio and TTS
+    /// components. Families without them accept the same target they always do.
+    fn inspect_with_components(
+        &self,
+        target: &Directory,
+        projector: Option<&Directory>,
+        audio: Option<&Directory>,
+        tts: Option<&Directory>,
+        identity: PackageIdentity,
+    ) -> Result<ModelDefinition, FamilyError> {
+        let _ = tts;
+        self.inspect_with_audio(target, projector, audio, identity)
+    }
+
     /// The adapter that turns tokens and prepared media into the closed
     /// numerical input contract, configured with the package's markers.
     fn input_adapter(

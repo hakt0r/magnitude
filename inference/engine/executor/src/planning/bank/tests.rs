@@ -3185,6 +3185,8 @@ fn gemma4_26b_streamed_weight_placement_sums_to_its_stored_tensors() {
         },
         projector: None,
         draft: None,
+        audio: None,
+        tts: None,
     };
     let backend = seismic::BackendName::Cuda;
     let selection = crate::ComponentSelection { head: false, vision: false };

@@ -114,6 +114,7 @@ pub fn configuration(
             projector: ProjectorSelection::Disabled,
             draft,
             audio: None,
+            tts: None,
         },
         model: ModelPolicy {
             draft_policy: None,

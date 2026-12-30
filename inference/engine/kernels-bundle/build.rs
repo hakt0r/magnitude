@@ -98,6 +98,21 @@ const ENTRY_EXCEPTIONS: &[(&str, &[BackendName], &str)] = &[
         &[BackendName::Cpu, BackendName::Vulkan],
         "the Whisper audio encoder's dense projection: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
     ),
+    (
+        "tts_rope",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the TTS Llama half-split rotary embedding: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "tts_attention",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the TTS causal KV-cache attention: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "tts_condition_add",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the TTS semantic-condition merge: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
 ];
 
 /// Expert streaming's entries (routed.seismic's streaming section), on the

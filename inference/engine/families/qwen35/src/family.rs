@@ -1,6 +1,6 @@
 //! Qwen 3.5 (dense and routed) as a registered model family.
 
-use crate::{FAMILY_IDS, inspect_components_with};
+use crate::{FAMILY_IDS, inspect_components_with, inspect_components_with_tts};
 use magnitude_artifacts::{PackageIdentity, gguf::Directory};
 use magnitude_family_contracts::{
     FamilyError, FamilyInputAdapter, MarkerTokens, ModelDefinition, ModelFamily,
@@ -40,6 +40,17 @@ impl ModelFamily for Qwen35Family {
         identity: PackageIdentity,
     ) -> Result<ModelDefinition, FamilyError> {
         inspect_components_with(target, projector, audio, identity)
+    }
+
+    fn inspect_with_components(
+        &self,
+        target: &Directory,
+        projector: Option<&Directory>,
+        audio: Option<&Directory>,
+        tts: Option<&Directory>,
+        identity: PackageIdentity,
+    ) -> Result<ModelDefinition, FamilyError> {
+        inspect_components_with_tts(target, projector, audio, tts, identity)
     }
 
     fn input_adapter(

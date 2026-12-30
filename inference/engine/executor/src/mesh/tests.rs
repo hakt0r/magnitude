@@ -494,6 +494,7 @@ fn synthetic_routed_definition(
         },
         head: None,
         audio: None,
+        tts: None,
         draft: None,
         vision: None,
     }
@@ -766,6 +767,7 @@ fn synthetic_gated_delta_definition(
         },
         head: None,
         audio: None,
+        tts: None,
         draft: None,
         vision: None,
     }

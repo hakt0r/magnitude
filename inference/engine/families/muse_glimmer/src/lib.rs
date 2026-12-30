@@ -278,6 +278,7 @@ pub fn inspect_components(
             .map(|projector| describe_projector(projector, hidden, epsilon))
             .transpose()?,
         audio: None,
+        tts: None,
         draft: None,
     };
     m.finish()?;

@@ -57,6 +57,8 @@ pub struct PackageOptions {
     pub draft: Option<PathBuf>,
     /// An optional audio encoder component.
     pub audio: Option<PathBuf>,
+    /// An optional TTS decoder component.
+    pub tts: Option<PathBuf>,
 }
 
 impl PackageOptions {
@@ -66,12 +68,19 @@ impl PackageOptions {
             projector,
             draft,
             audio: None,
+            tts: None,
         }
     }
 
     /// Set the package's audio encoder component.
     pub fn with_audio(mut self, audio: impl Into<PathBuf>) -> Self {
         self.audio = Some(audio.into());
+        self
+    }
+
+    /// Set the package's TTS decoder component.
+    pub fn with_tts(mut self, tts: impl Into<PathBuf>) -> Self {
+        self.tts = Some(tts.into());
         self
     }
 
@@ -96,8 +105,12 @@ impl PackageOptions {
             Some(draft) => package.with_draft(draft)?,
             None => package,
         };
-        match &self.audio {
-            Some(audio) => package.with_audio(audio),
+        let package = match &self.audio {
+            Some(audio) => package.with_audio(audio)?,
+            None => package,
+        };
+        match &self.tts {
+            Some(tts) => package.with_tts(tts),
             None => Ok(package),
         }
     }
@@ -1398,6 +1411,7 @@ pub(crate) mod tests {
             head,
             vision: None,
             audio: None,
+            tts: None,
             draft: None,
         }
     }
@@ -1862,6 +1876,7 @@ pub(crate) mod tests {
             projector: None,
             draft: None,
             audio: None,
+            tts: None,
         };
         let model = ModelPolicy::default().resolve(&definition).unwrap();
         ExecutionManifest::new(

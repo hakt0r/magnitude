@@ -49,6 +49,7 @@ pub(crate) use state::claimed_through;
 pub use state::request_slot_bytes;
 mod audio;
 mod target;
+mod tts;
 mod vision;
 
 #[cfg(test)]
@@ -83,6 +84,7 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -1362,6 +1364,10 @@ pub struct ExecutorDomain<F: ProgramFamily = NativeFamily> {
     vision_component: serving_heap::OptionalSlot<ResidentVision>,
     /// Optional audio encoder component lifecycle.
     audio_component: serving_heap::OptionalSlot<ResidentAudio>,
+    /// The package's TTS decoder component, attached by the engine load and
+    /// opened lazily on the first TTS chunk.
+    tts_package: Option<Arc<magnitude_artifacts::Package>>,
+    tts_engine: RefCell<Option<Box<crate::tts::TtsEngine>>>,
     /// The latest reading's answer ([`MemoryProbe::answer`]): each store's
     /// generation at it, and the response the owner owes.
     answered: RefCell<Answered>,
@@ -5354,6 +5360,8 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             drafter_yield: serving_heap::RuntimeDrafterYield::default(),
             vision_component: serving_heap::OptionalSlot::from_loader(vision_loader),
             audio_component: serving_heap::OptionalSlot::from_loader(audio_loader),
+            tts_package: None,
+            tts_engine: RefCell::new(None),
             queue: queue::Queue::Empty,
             queue_pinned,
             prefix_evictor,

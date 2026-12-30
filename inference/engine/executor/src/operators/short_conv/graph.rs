@@ -590,6 +590,7 @@ mod tests {
             head: None,
             vision: None,
             audio: None,
+            tts: None,
             draft: None,
         };
         let manifest = PackageManifest {
@@ -605,6 +606,7 @@ mod tests {
             projector: None,
             draft: None,
             audio: None,
+            tts: None,
         };
         (definition, manifest)
     }

@@ -1,0 +1,35 @@
+// tts_condition_add: one invocation per condition row.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+
+#define EMBEDS_KIND ELEMENT_OF(SEISMIC_EMBEDS)
+
+void tts_condition_add() {
+    const uint64_t row = gl_WorkGroupID.x;
+    const uint64_t width = SEISMIC_DIM_D;
+    const bool spoken = element_i32_at(SEISMIC_PTR(SEISMIC_BUFFER_SPOKEN) + row * 4ul) != 0;
+    const uint64_t projected_base = SEISMIC_PTR(SEISMIC_BUFFER_PROJECTED)
+        + row * SEISMIC_PROJECTED_STRIDE_0 * 4ul;
+    const uint64_t embeds_base = SEISMIC_PTR(SEISMIC_BUFFER_EMBEDS)
+        + row * SEISMIC_EMBEDS_STRIDE_0 * uint64_t(ELEMENT_BYTES(EMBEDS_KIND));
+    const float epsilon = element_word_f32(SEISMIC_PARAM_EPSILON);
+    float norm = 1.0;
+    if (spoken) {
+        float squares = 0.0;
+        for (uint64_t col = 0; col < width; ++col) {
+            const float value = element_f32_at(projected_base + col * SEISMIC_PROJECTED_STRIDE_1 * 4ul);
+            squares = seismic_fma_rn(value, value, squares);
+        }
+        norm = max(seismic_sqrt_rn(squares), epsilon);
+    }
+    const uint64_t out_row = row * SEISMIC_RESULT_0_STRIDE_0;
+    for (uint64_t col = 0; col < width; ++col) {
+        const float embed = element_at(EMBEDS_KIND, embeds_base, col * SEISMIC_EMBEDS_STRIDE_1);
+        float value = embed;
+        if (spoken) {
+            const float projected = element_f32_at(projected_base + col * SEISMIC_PROJECTED_STRIDE_1 * 4ul);
+            value = embed + seismic_div_rn(projected, norm);
+        }
+        out_put(SEISMIC_RESULT_0_OUT, out_row + col * SEISMIC_RESULT_0_STRIDE_1, value);
+    }
+}
