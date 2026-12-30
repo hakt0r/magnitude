@@ -9,6 +9,7 @@ members = [
   "engine/audio-encoder",
   "engine/chat",
   "engine/duplex",
+  "engine/duplex-runtime",
   "engine/generation",
   "engine/grammar",
   "engine/scheduler",

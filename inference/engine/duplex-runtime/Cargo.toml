@@ -1,0 +1,20 @@
+[package]
+name = "magnitude-duplex-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+magnitude-engine = { path = ".." }
+magnitude-executor = { path = "../executor" }
+magnitude-scheduler = { path = "../scheduler" }
+magnitude-duplex = { path = "../duplex" }
+magnitude-family-contracts = { path = "../families/contracts" }
+magnitude-artifacts = { path = "../artifacts" }
+magnitude-chat = { path = "../chat" }
+magnitude-state = { path = "../state" }
+magnitude-audio-encoder = { path = "../audio-encoder" }
+magnitude-tts = { path = "../tts" }
+magnitude-token2wav = { path = "../token2wav" }
+seismic.workspace = true
+thiserror.workspace = true

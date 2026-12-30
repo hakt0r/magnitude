@@ -87,8 +87,9 @@ impl T2WPolicy {
     }
 }
 
-pub struct Session<'a> {
-    model: &'a Token2Wav,
+/// Owned streaming token2wav state, separated from the borrowed model so a
+/// caller can hold both without a self-reference.
+pub struct SessionState {
     policy: T2WPolicy,
     tokens: Vec<u32>,
     conformer_cnn: ConformerCnnCache,
@@ -104,11 +105,10 @@ pub struct Session<'a> {
     prompt_frames: usize,
 }
 
-impl<'a> Session<'a> {
-    pub fn new(model: &'a Token2Wav, policy: T2WPolicy) -> Result<Self, Error> {
+impl SessionState {
+    pub(crate) fn new(model: &Token2Wav, policy: T2WPolicy) -> Result<Self, Error> {
         policy.validate()?;
-        let mut session = Self {
-            model,
+        let mut state = Self {
             policy,
             tokens: Vec::new(),
             conformer_cnn: ConformerCnnCache::zeros(),
@@ -126,16 +126,16 @@ impl<'a> Session<'a> {
             turn_flushed: false,
             prompt_frames: model.prompt.estimator_att.t,
         };
-        session.reset_turn();
-        Ok(session)
+        state.reset_turn(model);
+        Ok(state)
     }
 
-    pub fn reset_turn(&mut self) {
+    pub fn reset_turn(&mut self, model: &Token2Wav) {
         self.tokens = vec![T2W_SILENCE_TOKEN; self.policy.silence_prefix];
-        self.conformer_cnn = self.model.prompt.conformer_cnn.clone();
-        self.conformer_att = self.model.prompt.conformer_att.clone();
-        self.estimator_cnn = self.model.prompt.estimator_cnn.clone();
-        self.estimator_att = self.model.prompt.estimator_att.clone();
+        self.conformer_cnn = model.prompt.conformer_cnn.clone();
+        self.conformer_att = model.prompt.conformer_att.clone();
+        self.estimator_cnn = model.prompt.estimator_cnn.clone();
+        self.estimator_att = model.prompt.estimator_att.clone();
         self.hift_stream.reset();
         self.first_chunk = true;
         self.gate_pos = 0;
@@ -146,18 +146,20 @@ impl<'a> Session<'a> {
 
     pub fn push_tokens(
         &mut self,
+        model: &Token2Wav,
         new_tokens: &[u32],
         end_of_utterance: bool,
     ) -> Result<Vec<f32>, Error> {
-        self.push_tokens_with(new_tokens, end_of_utterance, false, &[])
+        self.push_tokens_with(model, new_tokens, end_of_utterance, false, &[])
     }
 
-    pub fn finish(&mut self) -> Result<Vec<f32>, Error> {
-        self.push_tokens_with(&[], true, false, &[])
+    pub fn finish(&mut self, model: &Token2Wav) -> Result<Vec<f32>, Error> {
+        self.push_tokens_with(model, &[], true, false, &[])
     }
 
     pub fn push_tokens_with(
         &mut self,
+        model: &Token2Wav,
         new_tokens: &[u32],
         is_last_chunk: bool,
         force_flush: bool,
@@ -174,7 +176,7 @@ impl<'a> Session<'a> {
             while self.tokens.len() >= min_flush {
                 let count = (T2W_CHUNK_SIZE + PRE_LOOKAHEAD_LEN).min(self.tokens.len());
                 let chunk = self.tokens[..count].to_vec();
-                self.call_stream(&chunk, false, &mut pcm)?;
+                self.call_stream(model, &chunk, false, &mut pcm)?;
                 let step = T2W_CHUNK_SIZE.min(count.saturating_sub(PRE_LOOKAHEAD_LEN));
                 self.tokens.drain(0..step);
                 self.turn_flushed = true;
@@ -182,7 +184,7 @@ impl<'a> Session<'a> {
         } else {
             while self.tokens.len() >= T2W_CHUNK_SIZE + PRE_LOOKAHEAD_LEN {
                 let chunk = self.tokens[..T2W_CHUNK_SIZE + PRE_LOOKAHEAD_LEN].to_vec();
-                self.call_stream(&chunk, false, &mut pcm)?;
+                self.call_stream(model, &chunk, false, &mut pcm)?;
                 self.tokens.drain(0..T2W_CHUNK_SIZE);
                 self.turn_flushed = true;
             }
@@ -194,7 +196,7 @@ impl<'a> Session<'a> {
             }
             if !self.tokens.is_empty() || self.policy.flush_empty_final_chunk {
                 let chunk = self.tokens.clone();
-                self.call_stream(&chunk, true, &mut pcm)?;
+                self.call_stream(model, &chunk, true, &mut pcm)?;
                 self.tokens.clear();
             }
             self.turn_flushed = true;
@@ -214,6 +216,7 @@ impl<'a> Session<'a> {
 
     fn call_stream(
         &mut self,
+        model: &Token2Wav,
         tokens: &[u32],
         last_chunk: bool,
         pcm: &mut Vec<i16>,
@@ -225,8 +228,8 @@ impl<'a> Session<'a> {
             ));
         }
         let (mut chunk_mel, mel_frames) = if count > 0 {
-            let tok_emb = self.model.extra.embed_tokens(tokens)?;
-            let (h, cnn, att) = self.model.encoder.forward_chunk(
+            let tok_emb = model.extra.embed_tokens(tokens)?;
+            let (h, cnn, att) = model.encoder.forward_chunk(
                 &tok_emb,
                 count,
                 last_chunk,
@@ -236,14 +239,14 @@ impl<'a> Session<'a> {
             self.conformer_cnn = cnn;
             self.conformer_att = att;
             let t_mel = h.len() / 512;
-            let mu = self.model.extra.project_encoder(&h, t_mel);
-            let spks = self.model.extra.project_speaker(&self.model.prompt.spk);
+            let mu = model.extra.project_encoder(&h, t_mel);
+            let spks = model.extra.project_speaker(&model.prompt.spk);
             let cond = vec![0.0f32; MEL_CHANNELS * t_mel];
-            let (mel, e_cnn, e_att) = self.model.flow.forward_chunk(
+            let (mel, e_cnn, e_att) = model.flow.forward_chunk(
                 &mu,
                 &spks,
                 &cond,
-                self.model.config.n_timesteps,
+                model.config.n_timesteps,
                 &self.estimator_cnn,
                 &self.estimator_att,
             )?;
@@ -261,7 +264,7 @@ impl<'a> Session<'a> {
         let was_first = self.first_chunk;
         let mut speech =
             self.hift_stream
-                .stream(&self.model.hift, &chunk_mel, mel_frames, last_chunk)?;
+                .stream(&model.hift, &chunk_mel, mel_frames, last_chunk)?;
         if !speech.is_empty() && was_first {
             self.first_chunk = false;
             if !last_chunk {
@@ -325,5 +328,52 @@ impl<'a> Session<'a> {
             row[..use_frames].fill(min);
         }
         self.floor_left -= use_frames;
+    }
+}
+
+pub struct Session<'a> {
+    model: &'a Token2Wav,
+    state: SessionState,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(model: &'a Token2Wav, policy: T2WPolicy) -> Result<Self, Error> {
+        Ok(Self {
+            model,
+            state: SessionState::new(model, policy)?,
+        })
+    }
+
+    pub fn reset_turn(&mut self) {
+        self.state.reset_turn(self.model);
+    }
+
+    pub fn push_tokens(
+        &mut self,
+        new_tokens: &[u32],
+        end_of_utterance: bool,
+    ) -> Result<Vec<f32>, Error> {
+        self.state
+            .push_tokens(self.model, new_tokens, end_of_utterance)
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<f32>, Error> {
+        self.state.finish(self.model)
+    }
+
+    pub fn push_tokens_with(
+        &mut self,
+        new_tokens: &[u32],
+        is_last_chunk: bool,
+        force_flush: bool,
+        chunk_terminators: &[u32],
+    ) -> Result<Vec<f32>, Error> {
+        self.state.push_tokens_with(
+            self.model,
+            new_tokens,
+            is_last_chunk,
+            force_flush,
+            chunk_terminators,
+        )
     }
 }

@@ -20,4 +20,4 @@ pub use encoder::{AudioEncoder, EncodingStages};
 pub use error::Error;
 pub use layout::EncoderDims;
 pub use magnitude_artifacts::Mel;
-pub use streaming::{StreamingAudioEncoder, StreamingUnit};
+pub use streaming::{StreamingAudioEncoder, StreamingState, StreamingUnit};

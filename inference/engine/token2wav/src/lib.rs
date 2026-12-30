@@ -59,7 +59,8 @@ pub use error::Error;
 pub use hift::CausalHiFT;
 pub use hift_stream::StreamingHiFT;
 pub use policy::{
-    Session, T2WPolicy, PRE_LOOKAHEAD_LEN, SOURCE_CACHE_LEN, T2W_CHUNK_SIZE, T2W_SILENCE_TOKEN,
+    Session, SessionState, T2WPolicy, PRE_LOOKAHEAD_LEN, SOURCE_CACHE_LEN, T2W_CHUNK_SIZE,
+    T2W_SILENCE_TOKEN,
 };
 
 use conformer::ConformerEncoder;
@@ -211,6 +212,16 @@ impl Token2Wav {
 
     pub fn new_session_with_policy(&self, policy: T2WPolicy) -> Result<Session<'_>, Error> {
         Session::new(self, policy)
+    }
+
+    /// An owned streaming session state for callers that hold the model and
+    /// the state beside each other.
+    pub fn new_session_state(&self) -> Result<SessionState, Error> {
+        self.new_session_state_with_policy(T2WPolicy::default())
+    }
+
+    pub fn new_session_state_with_policy(&self, policy: T2WPolicy) -> Result<SessionState, Error> {
+        SessionState::new(self, policy)
     }
 }
 

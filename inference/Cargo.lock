@@ -2268,6 +2268,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "magnitude-duplex-runtime"
+version = "0.1.0"
+dependencies = [
+ "magnitude-artifacts",
+ "magnitude-audio-encoder",
+ "magnitude-chat",
+ "magnitude-duplex",
+ "magnitude-engine",
+ "magnitude-executor",
+ "magnitude-family-contracts",
+ "magnitude-scheduler",
+ "magnitude-state",
+ "magnitude-token2wav",
+ "magnitude-tts",
+ "seismic",
+ "thiserror",
+]
+
+[[package]]
 name = "magnitude-engine"
 version = "0.1.0"
 dependencies = [
