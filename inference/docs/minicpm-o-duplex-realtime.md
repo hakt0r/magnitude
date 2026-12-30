@@ -6,12 +6,12 @@ clean subset of the MiniCPM-o realtime server protocol, implemented directly
 on the in-process runtime: one persistent execution sequence and the protocol
 FSM with host-side protocol decisions.
 
-The current implementation is text/event-only. The engine audio-encoder, TTS
-and token2wav model components are not integrated yet: audio input returns an
-explicit `unsupported_component` error and no audio output is generated. The
-goal architecture runs those components through Seismic/executor on the device
-selected for the session; there is no CPU reference implementation or fake
-audio fallback.
+Audio input is integrated: `audio_base64` raw float32/WAV 16 kHz mono PCM is
+framed into [unit chunks], preprocessed with the streaming Whisper mel, encoded
+by the native Seismic audio component on the selected device, and injected into
+the unit's audio placeholder rows. The TTS and token2wav components are not
+integrated yet, so `generate_audio: true` is rejected and no audio output is
+generated. There is no CPU reference implementation or fake audio fallback.
 
 ## Endpoints
 
@@ -91,11 +91,13 @@ session may own the model at a time; a concurrent init sends
 }}
 ```
 
-Each `input.append` runs one no-audio unit immediately, carrying its events and
-any pending events from earlier `input.tool_result` / `input.standalone_event`
-messages. Any non-empty `audio_base64` returns
-`{"type":"error","error":{"code":"unsupported_component",...}}` and no unit is
-run; audio input will be wired to the engine audio-encoder component.
+Each `input.append` runs the units its audio and events cover, carrying any
+pending events from earlier `input.tool_result` / `input.standalone_event`
+messages. When `audio_base64` holds 16 kHz mono raw float32 or WAV PCM it is
+framed into the first 16 480-sample unit and then 16 000-sample units; each
+unit encodes the chunk through the engine audio component (or runs no-audio if
+no samples arrived). The engine requires the model's audio component; the
+runtime discovers `<model dir>/audio/*.gguf` when `--audio` is not set.
 
 * Events in `tool_results` / `events` (array) and `event` / `tool_result`
   (single object) use `InputEvent::from_wire` (`tool_response`,
@@ -181,13 +183,15 @@ python3 scripts/duplex-e2e-client.py \
   --units 2 --event note
 ```
 
-It requires the `websockets` Python package. It does not send audio or save
-audio output.
+It requires the `websockets` Python package. It sends 16 kHz mono WAV audio and
+can save output audio once the TTS component is wired.
 
 ## Known gaps
 
-* Audio input encoding, TTS and token2wav await the real engine components
-  executed through Seismic/executor on the selected device.
+* Audio input is wired to the native audio component; TTS and token2wav await
+  their engine components (no audio output yet).
+* A cold kernel-tuning cache made the first session take ~5 minutes; with the
+  tuning cache warm a session loaded in ~20 s.
 * Per-unit emission only: no token-level streaming of think/tool/spoken and no
   incremental audio while the unit is generating.
 * No barge-in/cancel: an in-flight unit cannot be cancelled; `session.close`

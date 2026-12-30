@@ -7,6 +7,7 @@ use axum::body::Body;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use magnitude_duplex_runtime::InputEvent;
+use magnitude_duplex_serve::audio::{encode_f32_base64, FIRST_UNIT_SAMPLES};
 use magnitude_duplex_serve::router;
 use serde_json::{json, Value};
 use tokio_tungstenite::connect_async;
@@ -150,17 +151,19 @@ fn realtime_websocket_session_lifecycle_and_events() {
             }
         );
 
+        let pcm = vec![0.0f32; FIRST_UNIT_SAMPLES];
         send_json(
             &mut ws,
             json!({
                 "type": "input.append",
-                "input": { "input_id": "audio", "audio_base64": "AAAA" },
+                "input": { "input_id": "audio", "audio_base64": encode_f32_base64(&pcm) },
             }),
         )
         .await;
-        let error = recv_json(&mut ws).await.unwrap();
-        assert_eq!(error["type"], "error");
-        assert_eq!(error["error"]["code"], "unsupported_component");
+        let events = collect_until_committed(&mut ws).await;
+        assert_eq!(events[0]["type"], "response.unit.started");
+        assert_eq!(events[0]["has_audio"], true);
+        assert_eq!(recorded.lock().unwrap()[2].samples, FIRST_UNIT_SAMPLES);
 
         send_json(&mut ws, json!({ "type": "session.close" })).await;
         let closed = recv_json(&mut ws).await.unwrap();

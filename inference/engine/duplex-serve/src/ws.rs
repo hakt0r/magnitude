@@ -9,6 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use magnitude_duplex_runtime::InputEvent;
 use serde_json::Value;
 
+use crate::audio::{decode_audio_base64, MAX_AUDIO_SAMPLES};
 use crate::events;
 use crate::protocol::{self, ClientMessage};
 use crate::session::{SessionHandle, SessionLimits, UnitReport, MAX_PENDING_EVENTS};
@@ -241,24 +242,16 @@ async fn handle_append(
     sink: &mut SplitSink<WebSocket, Message>,
     append: protocol::InputAppend,
 ) -> Flow {
-    if append
-        .audio_base64
-        .as_deref()
-        .is_some_and(|encoded| !encoded.trim().is_empty())
-    {
-        return send_error(
-            sink,
-            "unsupported_component",
-            "audio input is unsupported: the engine audio-encoder component is not yet integrated",
-        )
-        .await;
-    }
     if active.pending.len() + append.events.len() > MAX_PENDING_EVENTS {
         return send_error(sink, "invalid_request", "too many pending input events").await;
     }
+    let pcm = match decode_append_audio(append.audio_base64.as_deref(), sink).await {
+        Ok(pcm) => pcm,
+        Err(flow) => return flow,
+    };
     let mut events = std::mem::take(&mut active.pending);
     events.extend(append.events);
-    let mut reports = match active.handle.unit(events).await {
+    let mut reports = match active.handle.unit(pcm, events).await {
         Ok(reports) => reports,
         Err(error) => return fail_session(active, sink, &error).await,
     };
@@ -275,6 +268,29 @@ async fn handle_append(
         }
     }
     Flow::Continue
+}
+
+async fn decode_append_audio(
+    audio_base64: Option<&str>,
+    sink: &mut SplitSink<WebSocket, Message>,
+) -> Result<Option<Vec<f32>>, Flow> {
+    let Some(encoded) = audio_base64 else {
+        return Ok(None);
+    };
+    match decode_audio_base64(encoded) {
+        Ok(samples) if samples.len() > MAX_AUDIO_SAMPLES => {
+            let event = events::error_event("invalid_request", "audio chunk exceeds 60 seconds");
+            let _ = send_value(sink, event).await;
+            Err(Flow::Continue)
+        }
+        Ok(samples) if samples.is_empty() => Ok(None),
+        Ok(samples) => Ok(Some(samples)),
+        Err(error) => {
+            let event = events::error_event("invalid_request", &error.to_string());
+            let _ = send_value(sink, event).await;
+            Err(Flow::Continue)
+        }
+    }
 }
 
 enum ReportFlow {

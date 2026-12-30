@@ -17,6 +17,7 @@ pub type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 #[derive(Debug, Clone)]
 pub struct Recorded {
     pub events: Vec<InputEvent>,
+    pub samples: usize,
 }
 
 pub struct StubBackend {
@@ -25,8 +26,16 @@ pub struct StubBackend {
 }
 
 impl SessionBackend for StubBackend {
-    fn process_unit(&mut self, events: Vec<InputEvent>) -> Result<UnitResult, String> {
-        self.recorded.lock().unwrap().push(Recorded { events });
+    fn process_unit(
+        &mut self,
+        pcm: Option<&[f32]>,
+        events: Vec<InputEvent>,
+    ) -> Result<UnitResult, String> {
+        let samples = pcm.map_or(0, <[f32]>::len);
+        self.recorded
+            .lock()
+            .unwrap()
+            .push(Recorded { events, samples });
         let unit_index = self.units;
         self.units += 1;
         Ok(if unit_index == 0 {

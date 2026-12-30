@@ -8,6 +8,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug)]
 pub struct DuplexRuntimeConfig {
     pub model: PathBuf,
+    pub audio: Option<PathBuf>,
     pub device: DeviceRequest,
     pub context_tokens: usize,
     pub weight_bound: Option<WeightBound>,
@@ -26,6 +27,7 @@ impl DuplexRuntimeConfig {
     pub fn new(model: impl Into<PathBuf>) -> Self {
         Self {
             model: model.into(),
+            audio: None,
             device: DeviceRequest::Automatic,
             context_tokens: 8192,
             weight_bound: None,
@@ -39,6 +41,26 @@ impl DuplexRuntimeConfig {
             non_spoken_budget_listen: NON_SPOKEN_BUDGET_LISTEN,
             non_spoken_budget_speak: NON_SPOKEN_BUDGET_SPEAK,
         }
+    }
+
+    pub fn with_audio(mut self, path: impl Into<PathBuf>) -> Self {
+        self.audio = Some(path.into());
+        self
+    }
+
+    pub fn audio_component(&self) -> Option<PathBuf> {
+        if let Some(path) = &self.audio {
+            return Some(path.clone());
+        }
+        let directory = self.model.parent()?.join("audio");
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
+            .ok()?
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "gguf"))
+            .collect();
+        paths.sort();
+        paths.into_iter().next()
     }
 
     pub fn with_device(mut self, device: DeviceRequest) -> Self {
@@ -82,6 +104,11 @@ impl DuplexRuntimeConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(audio) = &self.audio {
+            if !audio.is_file() {
+                return Err(format!("audio GGUF does not exist: {}", audio.display()));
+            }
+        }
         if self.context_tokens == 0 {
             return Err("context_tokens must be positive".into());
         }

@@ -6,6 +6,7 @@
 //! processing of events through the protocol/text/tool loop. Spoken hidden
 //! rows are captured for the engine audio-components integration.
 
+mod audio;
 mod config;
 mod direct;
 mod error;

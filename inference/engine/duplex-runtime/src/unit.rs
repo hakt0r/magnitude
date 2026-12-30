@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use magnitude_duplex::{
     decide_first_step, ClosedSpan, InputEvent, SpecialTokenKey, TtsPadProtocol,
+    AUDIO_PLACEHOLDERS_PER_UNIT,
 };
 use magnitude_executor::Demand;
 
@@ -39,23 +40,45 @@ pub struct SpokenEntry {
 }
 
 impl DuplexRuntime {
-    /// Process one ~1 s unit. `pcm` will carry the new 16 kHz mono audio chunk
-    /// once the engine audio-encoder component is wired; `None` runs a
-    /// text-only/listen unit with no user audio slot.
+    fn encode_audio(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+        let front = self.audio.as_mut().ok_or_else(|| {
+            Error::unsupported("audio input requires the model's engine audio component")
+        })?;
+        let prepared = front.prepare(samples)?;
+        let rows = self.domain.encode_audio(prepared)?;
+        let expected = AUDIO_PLACEHOLDERS_PER_UNIT * self.domain.hidden();
+        if rows.len() != expected {
+            return Err(Error::domain(format!(
+                "the audio encoder returned {} values, expected {expected}",
+                rows.len()
+            )));
+        }
+        Ok(rows)
+    }
+    /// Process one ~1 s unit. `pcm` is the unit's 16 kHz mono sample chunk;
+    /// `None` runs a text-only/listen unit with no user audio slot.
     pub fn process_unit(
         &mut self,
         pcm: Option<&[f32]>,
         events: Vec<InputEvent>,
     ) -> Result<UnitResult> {
-        if pcm.is_some() {
-            return Err(Error::unsupported(
-                "audio input requires the engine audio-encoder component, which is not yet integrated",
-            ));
-        }
         let unit_started = Instant::now();
+        let audio_rows = match pcm {
+            Some(samples) => Some(self.encode_audio(samples)?),
+            None => None,
+        };
         let llm_started = Instant::now();
-        let layout = self.protocol.begin_unit(&self.vocab, false, &events)?;
-        let prefill = self.feed_prefill(&layout.tokens, None, Demand::LOGITS, Vec::new())?;
+        let layout = self
+            .protocol
+            .begin_unit(&self.vocab, audio_rows.is_some(), &events)?;
+        let conditioning = match (&audio_rows, layout.audio_start) {
+            (Some(rows), Some(start)) => Some((rows.as_slice(), start)),
+            (Some(_), None) => {
+                return Err(Error::protocol("the audio unit layout has no audio slot"))
+            }
+            _ => None,
+        };
+        let prefill = self.feed_prefill(&layout.tokens, conditioning, Demand::LOGITS, Vec::new())?;
         let logits = prefill
             .logits
             .as_deref()

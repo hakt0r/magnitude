@@ -9,6 +9,7 @@ use magnitude_executor::{Demand, ExecutionPath, Sampling, SelectSpec, Shaping, W
 use magnitude_scheduler::{PrefillAllowance, ServiceLimits};
 use magnitude_state::KvCodec;
 
+use crate::audio::AudioFrontend;
 use crate::config::DuplexRuntimeConfig;
 use crate::direct::{DirectDomain, StepOutcome};
 use crate::error::{Error, Result};
@@ -20,6 +21,7 @@ pub struct DuplexRuntime {
     pub(crate) protocol: DuplexProtocol,
     pub(crate) domain: DirectDomain,
     pub(crate) config: DuplexRuntimeConfig,
+    pub(crate) audio: Option<AudioFrontend>,
     pub(crate) spans: SpanTracker,
     pub(crate) unit_index: usize,
 }
@@ -27,12 +29,16 @@ pub struct DuplexRuntime {
 impl DuplexRuntime {
     pub fn open(config: DuplexRuntimeConfig) -> Result<Self> {
         config.validate().map_err(Error::config)?;
+        let mut package = PackageOptions::single(
+            config.model.clone(),
+            ProjectorSelection::Disabled,
+            None,
+        );
+        if let Some(audio) = config.audio_component() {
+            package = package.with_audio(audio);
+        }
         let resolved = EngineConfiguration {
-            package: PackageOptions::single(
-                config.model.clone(),
-                ProjectorSelection::Disabled,
-                None,
-            ),
+            package,
             model: ModelPolicy {
                 draft_policy: None,
                 method: ModelMethod::Plain,
@@ -63,6 +69,7 @@ impl DuplexRuntime {
             Package::open_manifest(&resolved.manifest.package)
                 .map_err(|error| Error::engine(error.to_string()))?,
         );
+        let audio = AudioFrontend::new(&resolved.manifest.definition)?;
         let domain = DirectDomain::open(&resolved.manifest, package)?;
         let vocab = Vocab::new(resolved.host.shared_tokenizer())?;
         let protocol = DuplexProtocol::new(
@@ -77,6 +84,7 @@ impl DuplexRuntime {
             protocol,
             domain,
             config,
+            audio,
             spans: SpanTracker::new(),
             unit_index: 0,
         };

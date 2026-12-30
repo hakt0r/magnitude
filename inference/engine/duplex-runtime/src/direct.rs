@@ -9,7 +9,7 @@ use magnitude_executor::{
     FeatureSpan, Operation, Outcome, PhysicalDecision, RequestId, ReservedResources, SelectSpec,
     StateBindings, SubmitFailure, TokenId, WorkKind,
 };
-use magnitude_family_contracts::{ActivationDType, PreparedModelInput};
+use magnitude_family_contracts::{ActivationDType, PreparedAudioInput, PreparedModelInput};
 use magnitude_scheduler::owner::BetweenFlights;
 
 use crate::error::{Error, Result};
@@ -101,6 +101,81 @@ impl DirectDomain {
 
     pub fn close(&mut self) -> Result<()> {
         self.domain.close(self.request).map_err(Error::domain)
+    }
+
+    pub fn encode_audio(&mut self, prepared: PreparedAudioInput) -> Result<Vec<f32>> {
+        let (identity, audio) = self
+            .domain
+            .attach_audio(self.request, prepared)
+            .map_err(Error::domain)?;
+        let operation = Operation::EncodeAudio {
+            request: self.request,
+            audio,
+        };
+        let operations = [operation];
+        let Some(mut bindings) = self.bindings.take() else {
+            return Err(Error::domain(
+                "state bindings are held by an in-flight step",
+            ));
+        };
+        let started = self.opened;
+        let reservation = match memory::with_relief(
+            &mut self.domain,
+            &mut self.memory,
+            &mut bindings,
+            || now(started),
+            |domain, bindings| domain.reserve(bindings, &operations),
+        ) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                self.bindings = Some(bindings);
+                return Err(Error::domain(error));
+            }
+        };
+        let ReservedResources::Audio(workspace, output) = reservation.into_resources() else {
+            self.bindings = Some(bindings);
+            return Err(Error::domain(
+                "an audio step did not reserve the audio lane",
+            ));
+        };
+        let flight = match self
+            .domain
+            .submit_audio(bindings, &operations[0], workspace, output)
+        {
+            Ok(flight) => flight,
+            Err(SubmitFailure::Refused(error, bindings)) => {
+                self.bindings = Some(bindings);
+                return Err(Error::domain(error.to_string()));
+            }
+            Err(SubmitFailure::Failed(error)) => return Err(Error::domain(error.to_string())),
+        };
+        let (pending, bindings) = self
+            .domain
+            .finish_audio(flight)
+            .map_err(|error| Error::domain(error.to_string()))?;
+        self.bindings = Some(bindings);
+        let outcome = pending.outcome().clone();
+        let Outcome::Encode { features } = &outcome else {
+            let _ = self.domain.abort(pending);
+            return Err(Error::domain(format!(
+                "an audio encode returned another outcome kind: {outcome:?}"
+            )));
+        };
+        let values = match features.read_to_host() {
+            Ok(values) => values,
+            Err(error) => {
+                let _ = self.domain.abort(pending);
+                return Err(Error::domain(error.to_string()));
+            }
+        };
+        self.domain
+            .reconcile(pending, PhysicalDecision::rows(0))
+            .map_err(|error| Error::domain(error.to_string()))?;
+        self.domain
+            .release_audio(self.request, &identity)
+            .map_err(|error| Error::domain(error.to_string()))?;
+        self.step_boundary()?;
+        Ok(values)
     }
 
     fn conditioning(

@@ -13,6 +13,7 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = "You are operating in duplex Agent mode.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
     pub model: PathBuf,
+    pub audio: Option<PathBuf>,
     pub served_model: String,
     pub device: DeviceRequest,
     pub context_tokens: usize,
@@ -27,6 +28,7 @@ impl ServerConfig {
     pub fn new(model: impl Into<PathBuf>) -> Self {
         Self {
             model: model.into(),
+            audio: None,
             served_model: "minicpm-o5-5-realtime".to_owned(),
             device: DeviceRequest::Automatic,
             context_tokens: 8192,
@@ -44,6 +46,11 @@ impl ServerConfig {
                 "model GGUF does not exist: {}",
                 self.model.display()
             ));
+        }
+        if let Some(audio) = &self.audio {
+            if !audio.is_file() {
+                return Err(format!("audio GGUF does not exist: {}", audio.display()));
+            }
         }
         if self.context_tokens == 0 {
             return Err("context tokens must be positive".into());
@@ -67,6 +74,9 @@ impl ServerConfig {
         let mut config = DuplexRuntimeConfig::new(&self.model)
             .with_device(self.device)
             .with_context_tokens(self.context_tokens);
+        if let Some(audio) = &self.audio {
+            config = config.with_audio(audio.clone());
+        }
         if let Some(bound) = self.weight_bound {
             config = config.with_weight_bound(bound);
         }

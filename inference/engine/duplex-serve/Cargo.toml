@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 axum = { workspace = true, features = ["ws"] }
+base64.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 magnitude-duplex = { path = "../duplex" }

@@ -6,9 +6,10 @@ It drives one persistent sequence directly through an `ExecutorDomain`
 trip) and combines the `magnitude-duplex` protocol FSM with host-side protocol
 decisions.
 
-The runtime is currently text/event-only: the engine audio-encoder, TTS and
-token2wav model components are not integrated yet, so `process_unit` rejects
-audio input and returns no audio output.
+Audio input is wired to the native engine audio-encoder component (streaming
+Whisper mel on the host, encoder/projector/pool on the Seismic device) through
+`DirectDomain::encode_audio` and the unit's conditioning rows. TTS and
+token2wav are not integrated yet, so no audio output is generated.
 
 ## Architecture
 
@@ -18,11 +19,12 @@ audio input and returns no audio output.
   own tokens at the current position. Opening and reservations go through the
   scheduler's memory-relief path, an interrupted flight is aborted and
   retried, and a pending outcome is aborted on any pre-reconcile failure.
-- **Audio input plumbing**: `feed_prefill` already accepts conditioning rows
-  and maps them onto the unit's `audio_placeholder` rows through
-  `Operation::Forward.conditioning` with a single `ConditioningRange`. When the
-  engine audio-encoder component lands, its per-unit embeddings plug in here;
-  no CPU encoder or fallback exists.
+- **Audio input plumbing**: `AudioFrontend` runs the stateful streaming mel,
+  builds a `PreparedAudioInput`, and `DirectDomain::encode_audio` runs an
+  `Operation::EncodeAudio` through the executor's audio lane. The published
+  10 x 2048 features are fed to `feed_prefill` as conditioning rows over the
+  unit's `audio_placeholder` rows (`ConditioningRange`). There is no CPU
+  encoder or fallback.
 - **Protocol / masks**: per step the FSM's `ProtocolConstraint::allowed_mask`
   is a packed vocabulary bitset of ordinary ids plus the allowed specials.
   It is applied as `SelectSpec.mask` on the final row of each forward, with
@@ -78,8 +80,8 @@ threading and current scope are in
 
 ## Known gaps / risks
 
-- Audio input, TTS and token2wav await real engine components executed through
-  Seismic/executor on the selected device; there is no CPU fallback.
+- TTS and token2wav await their engine components; there is no CPU fallback.
+  Audio input runs on the engine audio component.
 - The realtime server is a synchronous per-unit subset: no token-level event
   streaming or barge-in cancellation; each session reloads the model (~160 s).
 - The persistent sequence grows until the executor's memory capacity refuses

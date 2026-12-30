@@ -1,8 +1,58 @@
 //! audio encoder lifecycle for the executor domain.
 
+use magnitude_family_contracts::PreparedAudioInput;
+
 use super::*;
 
 impl<F: ProgramFamily> ExecutorDomain<F> {
+    /// Attach one clip to a resident request so its encoder can run without a
+    /// prepared input span. The caller releases it after reading the features.
+    pub fn attach_audio(
+        &mut self,
+        request: RequestId,
+        input: PreparedAudioInput,
+    ) -> Result<(String, AudioRef), String> {
+        let description = self
+            .definition
+            .audio
+            .as_ref()
+            .ok_or("audio definition is absent")?;
+        let encoder_rows = description
+            .encoder_frames(input.valid_frames())
+            .map_err(|error| error.to_string())?;
+        let output_rows = description
+            .output_rows(input.valid_frames())
+            .map_err(|error| error.to_string())?;
+        let audio = AudioRef::prepared(
+            self.domain.id().clone(),
+            input,
+            encoder_rows,
+            output_rows,
+        )
+        .map_err(|error| error.to_string())?;
+        let entry = self
+            .requests
+            .get_mut(&request)
+            .ok_or("audio request has no admitted input")?;
+        let identity = "duplex-unit-audio".to_owned();
+        if entry.audios.insert(identity.clone(), audio.clone()).is_some() {
+            return Err("audio clip is already attached".into());
+        }
+        Ok((identity, audio))
+    }
+
+    /// Drop a clip whose features have been read, so a streaming session does
+    /// not retain one encoder output per unit.
+    pub fn release_audio(&mut self, request: RequestId, identity: &str) -> Result<(), DomainError> {
+        let entry = self.requests.get_mut(&request).ok_or_else(|| {
+            DomainError::invariant("the audio request has no admitted input")
+        })?;
+        entry.audios.remove(identity);
+        if let Some(resident) = entry.resident_mut() {
+            resident.audio_features.remove(identity);
+        }
+        Ok(())
+    }
     /// Audio launches encode one prepared clip each. The physical feature
     /// remains a proposal until `reconcile` installs it in admitted input.
     /// The flight holds `bindings` until `finish_audio` returns them.
