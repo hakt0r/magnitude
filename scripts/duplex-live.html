@@ -66,7 +66,7 @@
 </div>
 <div class="controls" style="border-top:0; padding-top:0;">
   <label style="flex:1; align-items:flex-start;">system prompt
-    <textarea id="system">You are a friendly voice assistant. Keep replies short and natural, and speak them aloud.</textarea>
+    <textarea id="system">You are a friendly voice assistant. Keep replies short and natural, and speak them aloud. Always reply in English.</textarea>
   </label>
 </div>
 <script>
@@ -228,6 +228,9 @@ async function playAudio(samples) {
   const gain = ctx.createGain();
   source.connect(gain).connect(ctx.destination);
   const now = ctx.currentTime;
+  // Buffer a little at the start of a spoken run so per-unit generation
+  // jitter does not open gaps between consecutive audio units.
+  if (nextPlayTime < now + 0.05) nextPlayTime = now + 0.05 + 0.35;
   const startAt = Math.max(now + 0.04, nextPlayTime);
   source.start(startAt);
   nextPlayTime = startAt + buffer.duration;

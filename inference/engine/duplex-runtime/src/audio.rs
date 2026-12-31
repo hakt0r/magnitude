@@ -11,6 +11,11 @@ use crate::error::{Error, Result};
 pub(crate) struct AudioFrontend {
     definition: ModelDefinition,
     mel: StreamingMel,
+    /// Streaming-mel row at which the current audio-position epoch started.
+    /// The encoder's position table has 1500 rows; like the reference
+    /// streaming encoder, a window that would reach its end restarts the
+    /// position at row 0.
+    position_origin: usize,
 }
 
 impl AudioFrontend {
@@ -25,6 +30,7 @@ impl AudioFrontend {
         Ok(Some(Self {
             definition: definition.clone(),
             mel,
+            position_origin: 0,
         }))
     }
 
@@ -50,11 +56,29 @@ impl AudioFrontend {
             None,
         )
         .map_err(|error| Error::config(error.to_string()))?;
+        let description = self
+            .definition
+            .audio
+            .as_deref()
+            .ok_or_else(|| Error::config("audio definition is absent"))?;
+        let encoder_rows = description
+            .encoder_frames(frames)
+            .map_err(|error| Error::config(error.to_string()))?;
+        let position_rows = usize::try_from(description.stem.positions.rows())
+            .map_err(|_| Error::config("audio position table exceeds the host"))?;
+        let absolute = output.position_offset;
+        let mut offset = absolute.saturating_sub(self.position_origin);
+        if offset.saturating_add(encoder_rows) >= position_rows {
+            self.position_origin = absolute;
+            offset = 0;
+        }
+        let position_offset = u32::try_from(offset)
+            .map_err(|_| Error::config("audio position offset exceeds u32"))?;
         PreparedAudioInput::new(
             &self.definition,
             tensor,
             frames,
-            output.position_offset as u32,
+            position_offset,
             context,
         )
         .map_err(|error| Error::config(error.to_string()))

@@ -230,7 +230,10 @@ def main() -> int:
                 print("server did not become healthy", file=sys.stderr)
                 return 2
             time.sleep(0.2)
-        committed, audio, wall = asyncio.run(run_client(wav, 6, run_dir / "reply.wav"))
+        extra_units = int(os.environ.get("DUPLEX_EXTRA_UNITS", "6"))
+        committed, audio, wall = asyncio.run(
+            run_client(wav, extra_units, run_dir / "reply.wav")
+        )
         print(f"session wall {wall:.1f}s, reply {len(audio)} samples")
         if not committed:
             return 1
