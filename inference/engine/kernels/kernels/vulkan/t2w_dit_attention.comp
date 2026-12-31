@@ -1,0 +1,136 @@
+// t2w_dit_attention: one invocation per (head, query frame).
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+
+uint dit_prompt_frame(uint n_before, uint prefix, uint pk, uint tp) {
+    if (n_before <= 100u)
+        return min(pk, tp - 1u);
+    if (pk < prefix)
+        return min(pk, tp - 1u);
+    return min(202u + pk - prefix, tp - 1u);
+}
+
+float dit_key(uint64_t j, uint64_t valid, uint64_t gprev, uint64_t ring_start,
+    uint64_t cap, uint64_t d, uint64_t prompt_count, uint n_before, uint prefix,
+    uint64_t head, uint64_t slot, uint64_t branch, uint64_t tp, uint64_t k_base,
+    uint64_t prompt_base, Out ring_out, uint64_t dd) {
+    if (j < valid) {
+        return element_f32_at(k_base
+            + (j * SEISMIC_K_STRIDE_0 + head * SEISMIC_K_STRIDE_1 + dd * SEISMIC_K_STRIDE_2) * 4ul);
+    }
+    if (j < valid + gprev) {
+        const uint32_t rp = uint32_t(ring_start + j - valid) % uint32_t(cap);
+        return out_at(ring_out, ((((branch * SEISMIC_DIM_SLOTS + slot) * cap + uint64_t(rp))
+            * (2ul * d)) + dd));
+    }
+    const uint pk = uint(j - valid - gprev);
+    const uint frame = dit_prompt_frame(n_before, prefix, pk, uint(tp));
+    return element_f32_at(prompt_base
+        + (branch * SEISMIC_PROMPT_STRIDE_0 + slot * SEISMIC_PROMPT_STRIDE_1
+            + uint64_t(frame) * SEISMIC_PROMPT_STRIDE_2 + dd * SEISMIC_PROMPT_STRIDE_3) * 4ul);
+}
+
+float dit_value(uint64_t j, uint64_t valid, uint64_t gprev, uint64_t ring_start,
+    uint64_t cap, uint64_t d, uint n_before, uint prefix, uint64_t head, uint64_t slot,
+    uint64_t branch, uint64_t tp, uint64_t v_base, uint64_t prompt_base, Out ring_out,
+    uint64_t dd) {
+    if (j < valid) {
+        return element_f32_at(v_base
+            + (j * SEISMIC_V_STRIDE_0 + head * SEISMIC_V_STRIDE_1 + dd * SEISMIC_V_STRIDE_2) * 4ul);
+    }
+    if (j < valid + gprev) {
+        const uint32_t rp = uint32_t(ring_start + j - valid) % uint32_t(cap);
+        return out_at(ring_out, ((((branch * SEISMIC_DIM_SLOTS + slot) * cap + uint64_t(rp))
+            * (2ul * d)) + d + dd));
+    }
+    const uint pk = uint(j - valid - gprev);
+    const uint frame = dit_prompt_frame(n_before, prefix, pk, uint(tp));
+    return element_f32_at(prompt_base
+        + (branch * SEISMIC_PROMPT_STRIDE_0 + slot * SEISMIC_PROMPT_STRIDE_1
+            + uint64_t(frame) * SEISMIC_PROMPT_STRIDE_2 + (d + dd) * SEISMIC_PROMPT_STRIDE_3) * 4ul);
+}
+
+void t2w_dit_attention() {
+    const uint64_t head = gl_WorkGroupID.x;
+    const uint64_t i = gl_WorkGroupID.y;
+    const uint64_t t = SEISMIC_DIM_T, d = SEISMIC_DIM_D;
+    const uint64_t b2 = SEISMIC_DIM_B2, slots = SEISMIC_DIM_SLOTS;
+    const uint64_t tp = SEISMIC_DIM_TP, cap = SEISMIC_DIM_CAP;
+    const int layer_raw = int(SEISMIC_PARAM_LAYER);
+    const uint64_t layer = uint64_t(min(max(layer_raw, 0), 15));
+    const uint64_t geometry = SEISMIC_PTR(SEISMIC_BUFFER_GEOMETRY);
+    const uint64_t branch_raw = uint64_t(max(element_i32_at(geometry + 12ul * 4ul), 0));
+    const uint64_t branch = min(branch_raw, b2 - 1ul);
+    const uint64_t step = uint64_t(min(max(element_i32_at(geometry + 4ul), 0), 4));
+    const uint64_t ring_start = uint64_t(min(max(element_i32_at(geometry + 6ul * 4ul), 0),
+        int(cap) - 1));
+    const uint64_t gprev = uint64_t(min(max(element_i32_at(geometry + 7ul * 4ul), 0), 302));
+    const uint n_before = uint(min(max(element_i32_at(geometry + 8ul * 4ul), 0), 100000));
+    const uint64_t valid = uint64_t(min(max(element_i32_at(geometry + 10ul * 4ul), 0), int(t)));
+    const uint prefix = n_before > 100u ? uint(min(max(302 - int(n_before), 0), 302)) : 0u;
+    const uint prompt_count = n_before <= 100u ? 302u : prefix + 100u;
+    const uint64_t total = min(valid + gprev + uint64_t(prompt_count), 456ul);
+    const uint64_t slot = min((step * 16ul + layer) * 8ul + head, slots - 1ul);
+    const uint64_t q_base = SEISMIC_PTR(SEISMIC_BUFFER_Q);
+    const uint64_t k_base = SEISMIC_PTR(SEISMIC_BUFFER_K);
+    const uint64_t v_base = SEISMIC_PTR(SEISMIC_BUFFER_V);
+    const uint64_t prompt_base = SEISMIC_PTR(SEISMIC_BUFFER_PROMPT);
+    const Out ring_out = SEISMIC_OUT_RING;
+    const uint64_t out_index = i * SEISMIC_RESULT_0_STRIDE_0
+        + head * SEISMIC_RESULT_0_STRIDE_1;
+    float acc[64];
+    for (uint64_t dd = 0ul; dd < d; ++dd) {
+        acc[int(dd)] = 0.0;
+        out_put(SEISMIC_RESULT_0_OUT, out_index + dd * SEISMIC_RESULT_0_STRIDE_2, 0.0);
+    }
+    if (i < valid) {
+        const uint32_t write_at = uint32_t(ring_start + gprev + i) % uint32_t(cap);
+        const uint64_t row = (((branch * slots + slot) * cap + uint64_t(write_at)) * (2ul * d));
+        for (uint64_t dd = 0ul; dd < d; ++dd) {
+            out_put(ring_out, row + dd, element_f32_at(k_base
+                + (i * SEISMIC_K_STRIDE_0 + head * SEISMIC_K_STRIDE_1
+                    + dd * SEISMIC_K_STRIDE_2) * 4ul));
+            out_put(ring_out, row + d + dd, element_f32_at(v_base
+                + (i * SEISMIC_V_STRIDE_0 + head * SEISMIC_V_STRIDE_1
+                    + dd * SEISMIC_V_STRIDE_2) * 4ul));
+        }
+        float maximum = uintBitsToFloat(0xff800000u);
+        for (uint64_t j = 0ul; j < total; ++j) {
+            float score = 0.0;
+            for (uint64_t dd = 0ul; dd < d; ++dd) {
+                const float q = element_f32_at(q_base
+                    + (i * SEISMIC_Q_STRIDE_0 + head * SEISMIC_Q_STRIDE_1
+                        + dd * SEISMIC_Q_STRIDE_2) * 4ul);
+                score = seismic_fma_rn(q, dit_key(j, valid, gprev, ring_start, cap, d,
+                    uint64_t(prompt_count), n_before, prefix, head, slot, branch, tp,
+                    k_base, prompt_base, ring_out, dd), score);
+            }
+            score *= 0.125;
+            if (score > maximum)
+                maximum = score;
+        }
+        float running = 0.0;
+        for (uint64_t j = 0ul; j < total; ++j) {
+            float score = 0.0;
+            for (uint64_t dd = 0ul; dd < d; ++dd) {
+                const float q = element_f32_at(q_base
+                    + (i * SEISMIC_Q_STRIDE_0 + head * SEISMIC_Q_STRIDE_1
+                        + dd * SEISMIC_Q_STRIDE_2) * 4ul);
+                score = seismic_fma_rn(q, dit_key(j, valid, gprev, ring_start, cap, d,
+                    uint64_t(prompt_count), n_before, prefix, head, slot, branch, tp,
+                    k_base, prompt_base, ring_out, dd), score);
+            }
+            const float weight = precise_exp(score * 0.125 - maximum);
+            running += weight;
+            for (uint64_t dd = 0ul; dd < d; ++dd) {
+                const float vv = dit_value(j, valid, gprev, ring_start, cap, d, n_before,
+                    prefix, head, slot, branch, tp, v_base, prompt_base, ring_out, dd);
+                acc[int(dd)] = seismic_fma_rn(weight, vv, acc[int(dd)]);
+            }
+        }
+        for (uint64_t dd = 0ul; dd < d; ++dd) {
+            out_put(SEISMIC_RESULT_0_OUT, out_index + dd * SEISMIC_RESULT_0_STRIDE_2,
+                seismic_div_rn(acc[int(dd)], running));
+        }
+    }
+}

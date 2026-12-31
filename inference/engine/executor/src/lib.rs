@@ -96,6 +96,7 @@ mod slot_directory;
 mod storage_thread;
 mod stored_table;
 mod streamed_table;
+mod token2wav;
 mod tts;
 mod two_row;
 pub use programs::{

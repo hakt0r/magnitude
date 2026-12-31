@@ -1,0 +1,54 @@
+// t2w_conv_cached: one invocation per (out_col column, row), reading the
+// left-causal history from the selected ping-pong cache slot.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+
+void t2w_conv_cached() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t outputs = SEISMIC_DIM_O;
+    const uint64_t out_col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (out_col >= outputs)
+        return;
+    const uint64_t channels = SEISMIC_DIM_C;
+    const uint64_t taps = SEISMIC_DIM_K;
+    const uint64_t p = SEISMIC_DIM_P;
+    const uint64_t spread = uint64_t(max(int(SEISMIC_PARAM_DILATION), 1));
+    const uint64_t geometry = SEISMIC_PTR(SEISMIC_BUFFER_GEOMETRY);
+    const uint64_t parity = uint64_t(min(max(element_i32_at(geometry), 0), 1));
+    const uint64_t step = uint64_t(min(max(element_i32_at(geometry + 4ul), 0),
+        int(SEISMIC_DIM_NS) - 1));
+    const uint64_t branch = uint64_t(min(max(element_i32_at(geometry + 12ul * 4ul), 0),
+        int(SEISMIC_DIM_NB) - 1));
+    const uint64_t layer = uint64_t(min(max(int(SEISMIC_PARAM_LAYER), 0),
+        int(SEISMIC_DIM_NL) - 1));
+    const uint64_t x_base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+    const uint64_t w_base = SEISMIC_PTR(SEISMIC_BUFFER_WEIGHT);
+    const uint64_t c_base = SEISMIC_PTR(SEISMIC_BUFFER_CACHE);
+    const uint64_t cache_base = branch * SEISMIC_CACHE_STRIDE_0
+        + step * SEISMIC_CACHE_STRIDE_1 + layer * SEISMIC_CACHE_STRIDE_2
+        + parity * SEISMIC_CACHE_STRIDE_3;
+    float sum = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_BIAS)
+        + out_col * SEISMIC_BIAS_STRIDE_0 * 4ul);
+    for (uint64_t channel = 0ul; channel < channels; ++channel) {
+        for (uint64_t tap = 0ul; tap < taps; ++tap) {
+            const uint64_t at = row + tap * spread;
+            float value;
+            if (at < p) {
+                value = element_f32_at(c_base
+                    + (cache_base + at * SEISMIC_CACHE_STRIDE_4
+                        + channel * SEISMIC_CACHE_STRIDE_5) * 4ul);
+            } else {
+                const uint64_t index = min(at - p, SEISMIC_DIM_T - 1ul);
+                value = element_f32_at(x_base
+                    + (index * SEISMIC_X_STRIDE_0 + channel * SEISMIC_X_STRIDE_1) * 4ul);
+            }
+            const float w = element_f32_at(w_base
+                + (out_col * SEISMIC_WEIGHT_STRIDE_0 + channel * SEISMIC_WEIGHT_STRIDE_1
+                    + tap * SEISMIC_WEIGHT_STRIDE_2) * 4ul);
+            sum = seismic_fma_rn(value, w, sum);
+        }
+    }
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + out_col * SEISMIC_RESULT_0_STRIDE_1, sum);
+}

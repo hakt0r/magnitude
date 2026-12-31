@@ -1,0 +1,16 @@
+// t2w_reflection_prefix: one invocation per (channel, output row).
+#include <seismic/element.glsl>
+
+void t2w_reflection_prefix() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t columns = SEISMIC_DIM_C;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= columns)
+        return;
+    const uint64_t source = row == 0ul ? 1ul : row - 1ul;
+    const float value = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_X)
+        + (source * SEISMIC_X_STRIDE_0 + col * SEISMIC_X_STRIDE_1) * 4ul);
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + col * SEISMIC_RESULT_0_STRIDE_1, value);
+}

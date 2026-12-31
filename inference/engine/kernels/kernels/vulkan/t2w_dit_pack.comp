@@ -1,0 +1,25 @@
+// t2w_dit_pack: one invocation per (column, frame).
+#include <seismic/element.glsl>
+
+void t2w_dit_pack() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t columns = SEISMIC_DIM_C;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= columns)
+        return;
+    const float x = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_X)
+        + (row * SEISMIC_X_STRIDE_0 + col * SEISMIC_X_STRIDE_1) * 4ul);
+    const float mu = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_MU)
+        + (row * SEISMIC_MU_STRIDE_0 + col * SEISMIC_MU_STRIDE_1) * 4ul);
+    const float spks = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_SPKS)
+        + col * SEISMIC_SPKS_STRIDE_0 * 4ul);
+    const float cond = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_COND)
+        + (row * SEISMIC_COND_STRIDE_0 + col * SEISMIC_COND_STRIDE_1) * 4ul);
+    const uint64_t out_row = row * SEISMIC_RESULT_0_STRIDE_0;
+    const uint64_t stride = SEISMIC_RESULT_0_STRIDE_1;
+    out_put(SEISMIC_RESULT_0_OUT, out_row + col * stride, x);
+    out_put(SEISMIC_RESULT_0_OUT, out_row + (columns + col) * stride, mu);
+    out_put(SEISMIC_RESULT_0_OUT, out_row + (2ul * columns + col) * stride, spks);
+    out_put(SEISMIC_RESULT_0_OUT, out_row + (3ul * columns + col) * stride, cond);
+}

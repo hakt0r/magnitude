@@ -1,0 +1,22 @@
+// t2w_position: one invocation per (half_index column, row).
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+#include "lib/core/rotary.glsl"
+
+void t2w_position() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t halves = SEISMIC_DIM_D >> 1ul;
+    const uint64_t half_index = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (half_index >= halves)
+        return;
+    const int s = int(SEISMIC_DIM_S);
+    const int global = 5000 - s + int(row);
+    const float signed = global < 5000 ? float(4999 - global) : -float(global - 4999);
+    const float angle = signed * precise_exp(float(2ul * half_index) * -0.017988946);
+    float cosine;
+    const float sine = rotary_sincos(angle, cosine);
+    const uint64_t out_row = row * SEISMIC_RESULT_0_STRIDE_0;
+    out_put(SEISMIC_RESULT_0_OUT, out_row + (2ul * half_index) * SEISMIC_RESULT_0_STRIDE_1, sine);
+    out_put(SEISMIC_RESULT_0_OUT, out_row + (2ul * half_index + 1ul) * SEISMIC_RESULT_0_STRIDE_1, cosine);
+}

@@ -1,0 +1,19 @@
+// t2w_gated_add: one invocation per (channel, row).
+#include <seismic/element.glsl>
+
+void t2w_gated_add() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t columns = SEISMIC_DIM_C;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= columns)
+        return;
+    const float base = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_BASE)
+        + (row * SEISMIC_BASE_STRIDE_0 + col * SEISMIC_BASE_STRIDE_1) * 4ul);
+    const float delta = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_DELTA)
+        + (row * SEISMIC_DELTA_STRIDE_0 + col * SEISMIC_DELTA_STRIDE_1) * 4ul);
+    const float gate = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_GATE)
+        + col * SEISMIC_GATE_STRIDE_0 * 4ul);
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + col * SEISMIC_RESULT_0_STRIDE_1, base + gate * delta);
+}

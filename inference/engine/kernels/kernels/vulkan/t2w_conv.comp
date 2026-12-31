@@ -1,0 +1,46 @@
+// t2w_conv: one invocation per (out_col column, out_col row).
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+
+void t2w_conv() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t outputs = SEISMIC_DIM_O;
+    const uint64_t out_col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (out_col >= outputs)
+        return;
+    const uint64_t channels = SEISMIC_DIM_C;
+    const uint64_t taps = SEISMIC_DIM_K;
+    const uint64_t step = uint64_t(max(int(SEISMIC_PARAM_STRIDE), 1));
+    const uint64_t spread = uint64_t(max(int(SEISMIC_PARAM_DILATION), 1));
+    const uint64_t pl = SEISMIC_DIM_PL, pr = SEISMIC_DIM_PR;
+    const uint64_t t = SEISMIC_DIM_T;
+    const uint64_t x_base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+    const uint64_t w_base = SEISMIC_PTR(SEISMIC_BUFFER_WEIGHT);
+    const uint64_t l_base = SEISMIC_PTR(SEISMIC_BUFFER_LEFT);
+    const uint64_t r_base = SEISMIC_PTR(SEISMIC_BUFFER_RIGHT);
+    float sum = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_BIAS)
+        + out_col * SEISMIC_BIAS_STRIDE_0 * 4ul);
+    for (uint64_t channel = 0ul; channel < channels; ++channel) {
+        for (uint64_t tap = 0ul; tap < taps; ++tap) {
+            const uint64_t at = row * step + tap * spread;
+            float value = 0.0;
+            if (pl > 0ul && at < pl)
+                value = element_f32_at(l_base
+                    + (at * SEISMIC_LEFT_STRIDE_0 + channel * SEISMIC_LEFT_STRIDE_1) * 4ul);
+            if (at >= pl && at < pl + t)
+                value = element_f32_at(x_base
+                    + ((at - pl) * SEISMIC_X_STRIDE_0 + channel * SEISMIC_X_STRIDE_1) * 4ul);
+            if (pr > 0ul && at >= pl + t && at < pl + t + pr)
+                value = element_f32_at(r_base
+                    + ((at - pl - t) * SEISMIC_RIGHT_STRIDE_0
+                        + channel * SEISMIC_RIGHT_STRIDE_1) * 4ul);
+            const float w = element_f32_at(w_base
+                + (out_col * SEISMIC_WEIGHT_STRIDE_0 + channel * SEISMIC_WEIGHT_STRIDE_1
+                    + tap * SEISMIC_WEIGHT_STRIDE_2) * 4ul);
+            sum = seismic_fma_rn(value, w, sum);
+        }
+    }
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + out_col * SEISMIC_RESULT_0_STRIDE_1, sum);
+}

@@ -1,0 +1,33 @@
+// t2w_cache_write: one invocation per (column, cache frame), publishing the
+// last P rows of the valid prefix into the other parity of the cache.
+#include <seismic/element.glsl>
+
+void t2w_cache_write() {
+    const uint64_t p = gl_WorkGroupID.y;
+    const uint64_t columns = SEISMIC_DIM_C;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= columns)
+        return;
+    const uint64_t geometry = SEISMIC_PTR(SEISMIC_BUFFER_GEOMETRY);
+    const int parity = element_i32_at(geometry);
+    const uint64_t step = uint64_t(element_i32_at(geometry + 4ul));
+    const uint64_t ns = SEISMIC_DIM_NS;
+    const uint64_t nl = SEISMIC_DIM_NL;
+    const uint64_t pb = SEISMIC_DIM_P;
+    const uint64_t c = SEISMIC_DIM_C;
+    const uint64_t branch = uint64_t(element_i32_at(geometry + 12ul * 4ul));
+    const uint64_t layer = uint64_t(SEISMIC_PARAM_LAYER);
+    const int slot = int(SEISMIC_PARAM_VALID_SLOT);
+    const int valid = element_i32_at(geometry + uint64_t(slot) * 4ul);
+    const int source = valid - int(pb) + int(p);
+    float value = 0.0;
+    if (source >= 0 && source < int(SEISMIC_DIM_T)) {
+        const uint64_t x_base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+        value = element_f32_at(x_base
+            + (uint64_t(source) * SEISMIC_X_STRIDE_0 + col * SEISMIC_X_STRIDE_1) * 4ul);
+    }
+    const uint64_t target = 1ul - uint64_t(parity);
+    const uint64_t index = ((((branch * ns + step) * nl + layer) * 2ul + target) * pb + p) * c + col;
+    out_put(SEISMIC_OUT_CACHE, index, value);
+}

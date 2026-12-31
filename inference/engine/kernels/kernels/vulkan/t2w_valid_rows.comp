@@ -1,0 +1,21 @@
+// t2w_valid_rows: one invocation per (channel, row).
+#include <seismic/element.glsl>
+
+void t2w_valid_rows() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t columns = SEISMIC_DIM_C;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= columns)
+        return;
+    const uint64_t geometry = SEISMIC_PTR(SEISMIC_BUFFER_GEOMETRY);
+    const int slot = int(SEISMIC_PARAM_VALID_SLOT);
+    const int valid = element_i32_at(geometry + uint64_t(slot) * 4ul);
+    float value = 0.0;
+    if (int64_t(row) < int64_t(valid)) {
+        value = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_X)
+            + (row * SEISMIC_X_STRIDE_0 + col * SEISMIC_X_STRIDE_1) * 4ul);
+    }
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + col * SEISMIC_RESULT_0_STRIDE_1, value);
+}

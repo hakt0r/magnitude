@@ -1,0 +1,17 @@
+// t2w_upsample_nearest: one invocation per (channel, output row).
+#include <seismic/element.glsl>
+
+void t2w_upsample_nearest() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t columns = SEISMIC_DIM_C;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= columns)
+        return;
+    const uint factor = uint(max(int(SEISMIC_PARAM_FACTOR), 1));
+    const uint source = min(uint(row) / factor, uint(SEISMIC_DIM_T) - 1u);
+    const float value = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_X)
+        + (uint64_t(source) * SEISMIC_X_STRIDE_0 + col * SEISMIC_X_STRIDE_1) * 4ul);
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + col * SEISMIC_RESULT_0_STRIDE_1, value);
+}
