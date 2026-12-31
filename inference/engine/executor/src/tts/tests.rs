@@ -188,7 +188,7 @@ fn condition_and_generation_match_on_cpu_and_vulkan() {
                 }),
             )
             .unwrap();
-        assert_eq!(chunk.audio_tokens, vec![0, 0], "{:?}", device.backend());
+        assert_eq!(chunk.audio_tokens, vec![0], "{:?}", device.backend());
         assert_eq!(chunk.hidden.len(), HIDDEN as usize);
         assert_eq!(engine.position, 3);
         engine.reset();

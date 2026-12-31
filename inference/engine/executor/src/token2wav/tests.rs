@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use magnitude_artifacts::gguf::GgufArtifact;
 
 use super::{Token2WavArtifacts, Token2WavConfig, Token2WavEngine};
+use crate::tts::{TtsChunkInput, TtsConditionToken, TtsEngine, TtsSampling};
 
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -135,6 +136,7 @@ fn golden_default_voice() {
     let config = Token2WavConfig {
         hift_seed,
         flow_noise_seed: 0,
+        duplex_flush: false,
     };
     for (name, device) in devices() {
         let mut engine = Token2WavEngine::open(&device, &artifacts, config).expect("engine opens");
@@ -174,6 +176,7 @@ fn streaming_session_smoke() {
     let config = Token2WavConfig {
         hift_seed: 123,
         flow_noise_seed: 0,
+        duplex_flush: false,
     };
     let mut engine = Token2WavEngine::open(&device, &artifacts, config).expect("engine opens");
     let chunk: Vec<u32> = (0..30u32).map(|i| 100 + i * 3).collect();
@@ -202,4 +205,111 @@ fn streaming_session_smoke() {
     assert_eq!(empty.len(), 7_680, "8 silence tokens at 2 mel frames each");
     let repeated = engine2.finish().expect("repeated final flush");
     assert!(repeated.is_empty(), "final flush must be idempotent");
+}
+
+#[test]
+fn duplex_tts_to_token2wav_chain() {
+    let Ok(model_dir) = std::env::var("MAGNITUDE_TOKEN2WAV_DIR") else {
+        println!("skipping duplex chain test: MAGNITUDE_TOKEN2WAV_DIR not set");
+        return;
+    };
+    let Ok(tts_path) = std::env::var("MAGNITUDE_TTS_GGUF") else {
+        println!("skipping duplex chain test: MAGNITUDE_TTS_GGUF not set");
+        return;
+    };
+    let dir = PathBuf::from(model_dir);
+    let encoder = GgufArtifact::open(&dir.join("encoder.gguf")).expect("encoder.gguf");
+    let flow = GgufArtifact::open(&dir.join("flow_matching.gguf")).expect("flow_matching.gguf");
+    let extra = GgufArtifact::open(&dir.join("flow_extra.gguf")).expect("flow_extra.gguf");
+    let hift = GgufArtifact::open(&dir.join("causal_hift.gguf")).expect("causal_hift.gguf");
+    let prompt = GgufArtifact::open(&dir.join("prompt_cache.gguf")).expect("prompt_cache.gguf");
+    let artifacts = Token2WavArtifacts {
+        encoder: &encoder,
+        flow: &flow,
+        extra: &extra,
+        hift: &hift,
+        prompt: &prompt,
+    };
+    let tts_artifact = GgufArtifact::open(&tts_path).expect("the TTS GGUF opens");
+    let description = magnitude_family_qwen35::minicpm::tts::describe_tts(tts_artifact.directory())
+        .expect("the TTS GGUF describes");
+    let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
+    let backend = seismic::testing::requested_backend().unwrap_or(seismic::BackendName::Cpu);
+    let device =
+        crate::test_support::open_backend(&catalog, backend).expect("the test backend opens");
+    let config = Token2WavConfig {
+        duplex_flush: true,
+        ..Token2WavConfig::default()
+    };
+    let mut t2w = Token2WavEngine::open(&device, &artifacts, config).expect("token2wav opens");
+    let mut tts = TtsEngine::open(&device, &tts_artifact, &description).expect("TTS opens");
+    let zeros = vec![0.0f32; description.projector_input as usize];
+    let rows = [TtsConditionToken {
+        token: 10,
+        hidden: Some(&zeros),
+    }];
+    let sampling = Some(TtsSampling {
+        temperature: 0.8,
+        repetition_penalty: 1.05,
+        seed: 7,
+    });
+    let first = tts
+        .run_chunk(
+            &TtsChunkInput {
+                tokens: &rows,
+                end_of_turn: false,
+            },
+            sampling,
+        )
+        .expect("first TTS chunk");
+    assert!(
+        first.audio_tokens.len() <= 25,
+        "{}",
+        first.audio_tokens.len()
+    );
+    let one = t2w
+        .push_tokens_with(&first.audio_tokens, false, false, &[])
+        .expect("first token2wav chunk");
+    let second = tts
+        .run_chunk(
+            &TtsChunkInput {
+                tokens: &rows,
+                end_of_turn: false,
+            },
+            sampling,
+        )
+        .expect("second TTS chunk");
+    assert_eq!(
+        second.audio_tokens.len(),
+        25,
+        "a continuing turn fills the chunk"
+    );
+    let two = t2w
+        .push_tokens_with(&second.audio_tokens, false, false, &[])
+        .expect("second token2wav chunk");
+    assert_eq!(
+        two.len(),
+        24_000,
+        "one flowing unit is one second of 24 kHz"
+    );
+    let third = tts
+        .run_chunk(
+            &TtsChunkInput {
+                tokens: &rows,
+                end_of_turn: true,
+            },
+            sampling,
+        )
+        .expect("final TTS chunk");
+    assert!(third.audio_tokens.len() <= 25);
+    let three = t2w
+        .push_tokens_with(&third.audio_tokens, true, false, &[])
+        .expect("final token2wav chunk");
+    let all: Vec<f32> = one.into_iter().chain(two).chain(three).collect();
+    assert!(!all.is_empty());
+    assert!(all.iter().all(|value| value.is_finite()));
+    t2w.reset_turn().expect("turn reset");
+    let reset = t2w.finish().expect("post-reset flush");
+    assert!(!reset.is_empty());
+    assert!(reset.iter().all(|value| value.is_finite()));
 }

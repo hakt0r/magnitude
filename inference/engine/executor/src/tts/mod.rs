@@ -129,16 +129,17 @@ impl TtsEngine {
             logits = row_logits;
             hidden = row_hidden;
         }
-        let eos = self.description.audio_eos as u32;
+        let eos = self.description.audio_eos as usize;
         let max_new = self.description.max_new_tokens as usize;
+        let min_new = if input.end_of_turn || self.position == 0 {
+            0
+        } else {
+            max_new
+        };
         let mut generated = Vec::new();
-        loop {
-            let token = self.sample(&logits, &generated, &sampling);
-            if token == eos {
-                break;
-            }
-            generated.push(token);
-            if generated.len() >= max_new {
+        for step in 0..max_new {
+            let token = self.sample(&logits, &generated, &sampling, eos, step < min_new);
+            if token as usize == eos || step + 1 >= max_new {
                 break;
             }
             if self.position >= self.description.context_limit {
@@ -149,8 +150,12 @@ impl TtsEngine {
             self.position += 1;
             let (next_logits, next_hidden) =
                 self.decoder.run(&self.charges, &embedding, position)?;
+            generated.push(token);
             logits = next_logits;
             hidden = next_hidden;
+        }
+        if input.end_of_turn {
+            self.position = 0;
         }
         Ok(TtsChunk {
             audio_tokens: generated,
@@ -158,21 +163,36 @@ impl TtsEngine {
         })
     }
 
-    fn sample(&mut self, logits: &[f32], generated: &[u32], sampling: &TtsSampling) -> u32 {
-        let mut adjusted = logits.to_vec();
+    fn sample(
+        &mut self,
+        logits: &[f32],
+        generated: &[u32],
+        sampling: &TtsSampling,
+        eos: usize,
+        suppress_eos: bool,
+    ) -> u32 {
+        let mut adjusted: Vec<f32> = if sampling.temperature > 0.0 {
+            let scale = 1.0 / sampling.temperature;
+            logits.iter().map(|value| value * scale).collect()
+        } else {
+            logits.to_vec()
+        };
         let penalty = sampling.repetition_penalty;
         if penalty != 1.0 {
-            for (index, &token) in generated.iter().enumerate() {
-                if generated[..index].contains(&token) {
-                    continue;
-                }
+            let window = generated.len().saturating_sub(16);
+            for &token in &generated[window..] {
                 if let Some(value) = adjusted.get_mut(token as usize) {
-                    *value = if *value > 0.0 {
-                        *value / penalty
+                    if *value < 0.0 {
+                        *value *= penalty;
                     } else {
-                        *value * penalty
-                    };
+                        *value /= penalty;
+                    }
                 }
+            }
+        }
+        if suppress_eos {
+            if let Some(value) = adjusted.get_mut(eos) {
+                *value = f32::NEG_INFINITY;
             }
         }
         if sampling.temperature <= 0.0 {
@@ -189,15 +209,14 @@ impl TtsEngine {
                 .0;
         }
         let maximum = adjusted.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let scale = 1.0 / sampling.temperature;
         let total = adjusted
             .iter()
-            .map(|&value| ((value - maximum) * scale).exp())
+            .map(|&value| (value - maximum).exp())
             .sum::<f32>();
         let target = self.next_random() * total;
         let mut accumulated = 0.0f32;
         for (index, &value) in adjusted.iter().enumerate() {
-            accumulated += ((value - maximum) * scale).exp();
+            accumulated += (value - maximum).exp();
             if accumulated >= target {
                 return index as u32;
             }

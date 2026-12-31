@@ -29,13 +29,18 @@ pub struct DuplexRuntime {
 impl DuplexRuntime {
     pub fn open(config: DuplexRuntimeConfig) -> Result<Self> {
         config.validate().map_err(Error::config)?;
-        let mut package = PackageOptions::single(
-            config.model.clone(),
-            ProjectorSelection::Disabled,
-            None,
-        );
+        let mut package =
+            PackageOptions::single(config.model.clone(), ProjectorSelection::Disabled, None);
         if let Some(audio) = config.audio_component() {
             package = package.with_audio(audio);
+        }
+        if config.generate_audio {
+            if let Some(tts) = config.tts_component() {
+                package = package.with_tts(tts);
+            }
+            if let Some(directory) = config.token2wav_directory() {
+                package = package.with_token2wav_dir(directory);
+            }
         }
         let resolved = EngineConfiguration {
             package,

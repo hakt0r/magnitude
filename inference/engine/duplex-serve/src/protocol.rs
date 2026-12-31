@@ -43,6 +43,7 @@ pub enum ClientMessage {
 pub struct SessionSummary<'a> {
     pub system_prompt: Option<&'a str>,
     pub tools: &'a [OpenAIToolDefinition],
+    pub generate_audio: bool,
     pub max_spoken_tokens: usize,
     pub non_spoken_budget_listen: usize,
     pub non_spoken_budget_speak: usize,

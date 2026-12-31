@@ -9,9 +9,11 @@ FSM with host-side protocol decisions.
 Audio input is integrated: `audio_base64` raw float32/WAV 16 kHz mono PCM is
 framed into [unit chunks], preprocessed with the streaming Whisper mel, encoded
 by the native Seismic audio component on the selected device, and injected into
-the unit's audio placeholder rows. The TTS and token2wav components are not
-integrated yet, so `generate_audio: true` is rejected and no audio output is
-generated. There is no CPU reference implementation or fake audio fallback.
+the unit's audio placeholder rows. Audio output is integrated too: with
+`generate_audio: true` the runtime feeds the unit's spoken hidden rows through
+the native TTS decoder and token2wav components on the same selected device and
+emits 24 kHz mono float32 PCM per unit. There is no CPU reference
+implementation or fake audio fallback.
 
 ## Endpoints
 
@@ -33,6 +35,9 @@ shown in parentheses.
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--model` (`MINICPM_O_MODEL`) | required | LLM GGUF |
+| `--audio` (`MINICPM_O_AUDIO`) | `<model dir>/audio/*.gguf` | audio encoder GGUF |
+| `--tts` (`MINICPM_O_TTS`) | `<model dir>/tts/*tts*.gguf` | TTS decoder GGUF |
+| `--token2wav-dir` (`MINICPM_O_TOKEN2WAV_DIR`) | `<model dir>/token2wav-gguf` | directory of the five token2wav GGUFs (`encoder`, `flow_matching`, `flow_extra`, `causal_hift`, `prompt_cache`) |
 | `--host` / `--port` | `127.0.0.1` / `8080` | bind address |
 | `--served-model` | `minicpm-o5-5-realtime` | id returned by `/v1/models` and `session.created` |
 | `--device` (`MINICPM_O_DEVICE`) | `auto` | `DeviceRequest`, e.g. `vulkan:00000000-0300-0000-0000-000000000000` |
@@ -73,8 +78,10 @@ fields under `input` or at top level.
 * `fc_duplex` is accepted for compatibility and must be true (FC is the only
   supported mode). `language` is accepted and echoed in `session.created`
   config; it does not currently select a different prompt or tokenizer behavior.
-* `generate_audio: true` returns `invalid_request`: the engine TTS component is
-  not yet integrated.
+* `generate_audio` (default `false`) enables spoken audio output. `true`
+  requires the TTS and token2wav components; when no paths are configured they
+  are discovered beside the model (`tts/*tts*.gguf`, `token2wav-gguf`). A
+  missing or invalid component fails session init with `invalid_request`.
 
 Success sends `session.created` with `session_id`, `model`, and the effective
 `config`. A second `session.init` returns an `invalid_request` error. Only one
@@ -129,8 +136,9 @@ and releases the runtime/GPU.
 | `response.tool_call.begin/delta/done` | `unit`, `index`, `tool_call_id`, `name`; `done` adds `arguments` object, `wire`, `error` |
 | `response.spoken.delta` | `unit`, `text`, `is_listen`, `decision`, `p_speak` (when text is non-empty) |
 | `response.spoken.end` | `unit`, `text`, `full_text`, `is_listen`, `speaking`, `decision`, `p_speak`, `reason` |
+| `response.output.delta` | `unit`, `kind: "audio"`, `audio` (base64 of 24 kHz mono raw float32 LE PCM), `sample_rate: 24000`, `format: "f32le"`; emitted only when the unit produced audio |
 | `response.non_spoken.end` | `unit`, `terminator` (`no_action`/`eos`/`abort`/`budget_reached`) |
-| `response.unit.committed` | `unit`, `is_listen`, `speaking`, `decision`, `p_speak`, `text`, `spoken_terminator`, `terminator`, `tool_calls`, `position_after`, `timings` (`llm_ms`, `total_ms`) |
+| `response.unit.committed` | `unit`, `is_listen`, `speaking`, `decision`, `p_speak`, `text`, `spoken_terminator`, `terminator`, `tool_calls`, `audio_samples`, `audio_tokens`, `position_after`, `timings` (`llm_ms`, `tts_ms`, `token2wav_ms`, `total_ms`) |
 | `session.closed` | `reason` (`client_closed`, `error`) |
 | `error` | `error: {type, code, message}` with `code` in `invalid_request`, `unsupported_component`, `worker_busy`, `internal_error` |
 
@@ -183,13 +191,15 @@ python3 scripts/duplex-e2e-client.py \
   --units 2 --event note
 ```
 
-It requires the `websockets` Python package. It sends 16 kHz mono WAV audio and
-can save output audio once the TTS component is wired.
+It requires the `websockets` Python package. It sends 16 kHz mono WAV audio,
+collects `response.output.delta` audio while `generate_audio` is true, and
+writes the 24 kHz result with `--out`.
 
 ## Known gaps
 
-* Audio input is wired to the native audio component; TTS and token2wav await
-  their engine components (no audio output yet).
+* Audio input and output are wired to the native audio, TTS and token2wav
+  components; audio is emitted once per completed unit (one base64 float32
+  payload, up to ~128 KiB per unit), not incrementally while the unit runs.
 * A cold kernel-tuning cache made the first session take ~5 minutes; with the
   tuning cache warm a session loaded in ~20 s.
 * Per-unit emission only: no token-level streaming of think/tool/spoken and no

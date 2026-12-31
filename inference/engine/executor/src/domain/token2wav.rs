@@ -36,9 +36,13 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         let engine = engine
             .as_mut()
             .ok_or_else(|| DomainError::invariant("the token2wav component did not open"))?;
-        engine
+        let pcm = engine
             .push_tokens(tokens, end_of_utterance)
-            .map_err(DomainError::Input)
+            .map_err(DomainError::Input)?;
+        if end_of_utterance {
+            engine.reset_turn().map_err(DomainError::Input)?;
+        }
+        Ok(pcm)
     }
 
     /// Push codec tokens with explicit chunk-flushing controls.
@@ -54,9 +58,13 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         let engine = engine
             .as_mut()
             .ok_or_else(|| DomainError::invariant("the token2wav component did not open"))?;
-        engine
+        let pcm = engine
             .push_tokens_with(tokens, is_last_chunk, force_flush, chunk_terminators)
-            .map_err(DomainError::Input)
+            .map_err(DomainError::Input)?;
+        if is_last_chunk {
+            engine.reset_turn().map_err(DomainError::Input)?;
+        }
+        Ok(pcm)
     }
 
     /// Flush the current token2wav utterance and return its remaining audio.
@@ -101,7 +109,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             prompt: components.prompt(),
         };
         let engine =
-            Token2WavEngine::open(self.domain.device(), &artifacts, Token2WavConfig::default())
+            Token2WavEngine::open(self.domain.device(), &artifacts, Token2WavConfig::duplex())
                 .map_err(DomainError::Input)?;
         *self.token2wav_engine.borrow_mut() = Some(Box::new(engine));
         Ok(())

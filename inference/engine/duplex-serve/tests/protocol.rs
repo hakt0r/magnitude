@@ -1,7 +1,8 @@
 use magnitude_duplex::SafeToolCall;
 use magnitude_duplex_runtime::{InputEvent, UnitResult, UnitTimings};
 use magnitude_duplex_serve::events::{
-    session_closed, session_created, think_events, tool_call_events, unit_committed, unit_started,
+    session_closed, session_created, think_events, tool_call_events, unit_committed,
+    unit_finished_events, unit_started,
 };
 use magnitude_duplex_serve::protocol::{parse_client_message, ClientMessage, SessionSummary};
 use serde_json::{json, Map, Value};
@@ -178,6 +179,7 @@ fn serializes_lifecycle_and_unit_events() {
     let summary = SessionSummary {
         system_prompt: Some("prompt"),
         tools: &tools,
+        generate_audio: true,
         max_spoken_tokens: 24,
         non_spoken_budget_listen: 45,
         non_spoken_budget_speak: 25,
@@ -192,6 +194,7 @@ fn serializes_lifecycle_and_unit_events() {
         created["config"]["tools"][0]["function"]["name"],
         "get_weather"
     );
+    assert_eq!(created["config"]["generate_audio"], true);
     assert_eq!(session_closed("client_closed")["reason"], "client_closed");
 
     let started = unit_started(
@@ -239,9 +242,13 @@ fn sample_result() -> UnitResult {
         tool_calls: Vec::new(),
         spans: Vec::new(),
         spoken_entries: Vec::new(),
+        audio: vec![0.25, -0.25],
+        audio_tokens: 1,
         position_after: 123,
         timings: UnitTimings {
             llm_ms: 2.0,
+            tts_ms: 3.0,
+            token2wav_ms: 4.0,
             total_ms: 10.0,
         },
     }
@@ -256,5 +263,36 @@ fn serializes_unit_committed_with_timings() {
     assert_eq!(committed["text"], "hello");
     assert_eq!(committed["spoken_terminator"], "spoken_turn_eos");
     assert_eq!(committed["timings"]["llm_ms"], 2.0);
+    assert_eq!(committed["timings"]["tts_ms"], 3.0);
+    assert_eq!(committed["timings"]["token2wav_ms"], 4.0);
+    assert_eq!(committed["audio_samples"], 2);
+    assert_eq!(committed["audio_tokens"], 1);
     assert_eq!(committed["position_after"], 123);
+}
+
+#[test]
+fn emits_output_audio_delta_before_the_unit_commit() {
+    let events = unit_finished_events(3, &sample_result());
+    let audio = events
+        .iter()
+        .find(|event| event["type"] == "response.output.delta")
+        .expect("an audio delta event");
+    assert_eq!(audio["kind"], "audio");
+    assert_eq!(audio["sample_rate"], 24_000);
+    assert_eq!(audio["format"], "f32le");
+    assert!(
+        audio["audio"]
+            .as_str()
+            .is_some_and(|audio| !audio.is_empty()),
+        "audio base64 is present"
+    );
+    let committed = events
+        .iter()
+        .position(|event| event["type"] == "response.unit.committed")
+        .expect("a committed event");
+    let delta = events
+        .iter()
+        .position(|event| event["type"] == "response.output.delta")
+        .expect("a delta event");
+    assert!(delta < committed);
 }

@@ -7,7 +7,7 @@ use magnitude_engine::options::ExecutionManifest;
 use magnitude_executor::{
     ConditioningRange, ConditioningRef, Demand, DomainError, ExecutorDomain, FeatureReader,
     FeatureSpan, Operation, Outcome, PhysicalDecision, RequestId, ReservedResources, SelectSpec,
-    StateBindings, SubmitFailure, TokenId, WorkKind,
+    StateBindings, SubmitFailure, TokenId, TtsChunk, TtsChunkInput, TtsConditionToken, WorkKind,
 };
 use magnitude_family_contracts::{ActivationDType, PreparedAudioInput, PreparedModelInput};
 use magnitude_scheduler::owner::BetweenFlights;
@@ -101,6 +101,25 @@ impl DirectDomain {
 
     pub fn close(&mut self) -> Result<()> {
         self.domain.close(self.request).map_err(Error::domain)
+    }
+
+    pub fn run_tts_chunk(
+        &mut self,
+        tokens: &[TtsConditionToken<'_>],
+        end_of_turn: bool,
+    ) -> Result<TtsChunk> {
+        self.domain
+            .run_tts_chunk(TtsChunkInput {
+                tokens,
+                end_of_turn,
+            })
+            .map_err(|error| Error::domain(error.to_string()))
+    }
+
+    pub fn push_audio_tokens(&mut self, tokens: &[u32], end_of_turn: bool) -> Result<Vec<f32>> {
+        self.domain
+            .run_token2wav_chunk(tokens, end_of_turn)
+            .map_err(|error| Error::domain(error.to_string()))
     }
 
     pub fn encode_audio(&mut self, prepared: PreparedAudioInput) -> Result<Vec<f32>> {

@@ -4,7 +4,7 @@ use magnitude_duplex::{
     decide_first_step, ClosedSpan, InputEvent, SpecialTokenKey, TtsPadProtocol,
     AUDIO_PLACEHOLDERS_PER_UNIT,
 };
-use magnitude_executor::Demand;
+use magnitude_executor::{Demand, TtsConditionToken};
 
 use crate::error::{Error, Result};
 use crate::session::DuplexRuntime;
@@ -12,6 +12,8 @@ use crate::session::DuplexRuntime;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnitTimings {
     pub llm_ms: f64,
+    pub tts_ms: f64,
+    pub token2wav_ms: f64,
     pub total_ms: f64,
 }
 
@@ -30,6 +32,8 @@ pub struct UnitResult {
     pub tool_calls: Vec<magnitude_duplex::SafeToolCall>,
     pub spans: Vec<ClosedSpan>,
     pub spoken_entries: Vec<SpokenEntry>,
+    pub audio: Vec<f32>,
+    pub audio_tokens: usize,
     pub position_after: usize,
     pub timings: UnitTimings,
 }
@@ -78,7 +82,8 @@ impl DuplexRuntime {
             }
             _ => None,
         };
-        let prefill = self.feed_prefill(&layout.tokens, conditioning, Demand::LOGITS, Vec::new())?;
+        let prefill =
+            self.feed_prefill(&layout.tokens, conditioning, Demand::LOGITS, Vec::new())?;
         let logits = prefill
             .logits
             .as_deref()
@@ -155,9 +160,7 @@ impl DuplexRuntime {
             is_speaking |= tid == speak_id;
             turn_eos |= tid == turn_eos_id;
             let is_special = !self.vocab.protocol().is_ordinary(tid);
-            let include = (is_speaking && !is_special)
-                || tid == tts_pad_id
-                || (tid == turn_eos_id && !legacy);
+            let include = (is_speaking && !is_special) || tid == tts_pad_id || tid == turn_eos_id;
             if include {
                 entries.push(SpokenEntry {
                     token: tid,
@@ -271,6 +274,30 @@ impl DuplexRuntime {
         final_feed.push(unit_end_id);
         self.feed_plain(&final_feed)?;
 
+        let llm_ms = elapsed_ms(llm_started);
+        let mut audio = Vec::new();
+        let mut audio_tokens = 0usize;
+        let mut tts_ms = 0.0f64;
+        let mut token2wav_ms = 0.0f64;
+        if self.config.generate_audio && (!entries.is_empty() || turn_eos) {
+            let condition: Vec<TtsConditionToken<'_>> = entries
+                .iter()
+                .map(|entry| TtsConditionToken {
+                    token: entry.token,
+                    hidden: entry.hidden.as_deref(),
+                })
+                .collect();
+            let tts_started = Instant::now();
+            let chunk = self.domain.run_tts_chunk(&condition, turn_eos)?;
+            tts_ms = elapsed_ms(tts_started);
+            audio_tokens = chunk.audio_tokens.len();
+            let wav_started = Instant::now();
+            audio = self
+                .domain
+                .push_audio_tokens(&chunk.audio_tokens, turn_eos)?;
+            token2wav_ms = elapsed_ms(wav_started);
+        }
+
         let spans = {
             let tools = self.protocol.tools().to_vec();
             let serializer = self.protocol.serializer();
@@ -298,10 +325,11 @@ impl DuplexRuntime {
             .filter(|id| self.vocab.protocol().is_ordinary(*id))
             .collect();
         let spoken_text = self.vocab.decode(&text_ids).map_err(Error::tokenizer)?;
-        let llm_ms = elapsed_ms(llm_started);
         let non_spoken_terminator = ns_reason;
         let timings = UnitTimings {
             llm_ms,
+            tts_ms,
+            token2wav_ms,
             total_ms: elapsed_ms(unit_started),
         };
         let unit_index = self.unit_index;
@@ -321,6 +349,8 @@ impl DuplexRuntime {
             tool_calls,
             spans,
             spoken_entries: entries,
+            audio,
+            audio_tokens,
             position_after: self.domain.position(),
             timings,
         })

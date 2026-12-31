@@ -53,6 +53,8 @@ impl SessionBackend for StubBackend {
 pub fn timings() -> UnitTimings {
     UnitTimings {
         llm_ms: 2.0,
+        tts_ms: 3.0,
+        token2wav_ms: 4.0,
         total_ms: 10.0,
     }
 }
@@ -80,6 +82,8 @@ pub fn first_unit() -> UnitResult {
         }],
         spans: Vec::new(),
         spoken_entries: Vec::new(),
+        audio: vec![0.25, -0.25],
+        audio_tokens: 1,
         position_after: 10,
         timings: timings(),
     }
@@ -101,6 +105,8 @@ pub fn listen_unit(unit_index: usize) -> UnitResult {
         tool_calls: Vec::new(),
         spans: Vec::new(),
         spoken_entries: Vec::new(),
+        audio: Vec::new(),
+        audio_tokens: 0,
         position_after: 20,
         timings: timings(),
     }

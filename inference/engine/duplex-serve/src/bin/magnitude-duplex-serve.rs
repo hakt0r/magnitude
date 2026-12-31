@@ -20,6 +20,10 @@ struct Cli {
     model: PathBuf,
     #[arg(long, env = "MINICPM_O_AUDIO")]
     audio: Option<PathBuf>,
+    #[arg(long, env = "MINICPM_O_TTS")]
+    tts: Option<PathBuf>,
+    #[arg(long, env = "MINICPM_O_TOKEN2WAV_DIR")]
+    token2wav_dir: Option<PathBuf>,
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
     #[arg(long, default_value_t = 8080)]
@@ -60,6 +64,8 @@ fn build_config(cli: Cli) -> Result<ServerConfig, String> {
     };
     let mut config = ServerConfig::new(cli.model);
     config.audio = cli.audio;
+    config.tts = cli.tts;
+    config.token2wav_dir = cli.token2wav_dir;
     config.served_model = cli.served_model;
     config.device = device;
     config.context_tokens = cli.context_tokens;

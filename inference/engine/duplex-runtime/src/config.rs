@@ -9,6 +9,9 @@ use std::path::PathBuf;
 pub struct DuplexRuntimeConfig {
     pub model: PathBuf,
     pub audio: Option<PathBuf>,
+    pub tts: Option<PathBuf>,
+    pub token2wav_dir: Option<PathBuf>,
+    pub generate_audio: bool,
     pub device: DeviceRequest,
     pub context_tokens: usize,
     pub weight_bound: Option<WeightBound>,
@@ -28,6 +31,9 @@ impl DuplexRuntimeConfig {
         Self {
             model: model.into(),
             audio: None,
+            tts: None,
+            token2wav_dir: None,
+            generate_audio: false,
             device: DeviceRequest::Automatic,
             context_tokens: 8192,
             weight_bound: None,
@@ -48,6 +54,21 @@ impl DuplexRuntimeConfig {
         self
     }
 
+    pub fn with_tts(mut self, path: impl Into<PathBuf>) -> Self {
+        self.tts = Some(path.into());
+        self
+    }
+
+    pub fn with_token2wav_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.token2wav_dir = Some(path.into());
+        self
+    }
+
+    pub fn with_generate_audio(mut self, generate_audio: bool) -> Self {
+        self.generate_audio = generate_audio;
+        self
+    }
+
     pub fn audio_component(&self) -> Option<PathBuf> {
         if let Some(path) = &self.audio {
             return Some(path.clone());
@@ -57,10 +78,52 @@ impl DuplexRuntimeConfig {
             .ok()?
             .filter_map(std::result::Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "gguf"))
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "gguf")
+            })
             .collect();
         paths.sort();
         paths.into_iter().next()
+    }
+
+    /// The TTS decoder GGUF: explicit, or the `tts/*tts*.gguf` component beside
+    /// the model.
+    pub fn tts_component(&self) -> Option<PathBuf> {
+        if let Some(path) = &self.tts {
+            return Some(path.clone());
+        }
+        let directory = self.model.parent()?.join("tts");
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
+            .ok()?
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "gguf")
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.to_ascii_lowercase().contains("tts"))
+            })
+            .collect();
+        paths.sort();
+        paths.into_iter().next()
+    }
+
+    /// The token2wav directory: explicit, or `token2wav-gguf` beside the
+    /// model when it holds all five component files.
+    pub fn token2wav_directory(&self) -> Option<PathBuf> {
+        if let Some(path) = &self.token2wav_dir {
+            return Some(path.clone());
+        }
+        let directory = self.model.parent()?.join("token2wav-gguf");
+        let paths = magnitude_artifacts::Token2WavPaths::from_directory(&directory);
+        if paths.paths().iter().all(|path| path.is_file()) {
+            Some(directory)
+        } else {
+            None
+        }
     }
 
     pub fn with_device(mut self, device: DeviceRequest) -> Self {
@@ -109,6 +172,26 @@ impl DuplexRuntimeConfig {
                 return Err(format!("audio GGUF does not exist: {}", audio.display()));
             }
         }
+        if let Some(tts) = &self.tts {
+            if !tts.is_file() {
+                return Err(format!("TTS GGUF does not exist: {}", tts.display()));
+            }
+        }
+        if let Some(directory) = &self.token2wav_dir {
+            validate_token2wav_directory(directory)?;
+        }
+        if self.generate_audio {
+            let tts = self
+                .tts_component()
+                .ok_or("audio generation needs the model's TTS component")?;
+            if !tts.is_file() {
+                return Err(format!("TTS GGUF does not exist: {}", tts.display()));
+            }
+            let directory = self
+                .token2wav_directory()
+                .ok_or("audio generation needs the model's token2wav components")?;
+            validate_token2wav_directory(&directory)?;
+        }
         if self.context_tokens == 0 {
             return Err("context_tokens must be positive".into());
         }
@@ -131,4 +214,13 @@ impl DuplexRuntimeConfig {
         }
         Ok(())
     }
+}
+
+fn validate_token2wav_directory(directory: &std::path::Path) -> Result<(), String> {
+    for path in magnitude_artifacts::Token2WavPaths::from_directory(directory).paths() {
+        if !path.is_file() {
+            return Err(format!("token2wav GGUF does not exist: {}", path.display()));
+        }
+    }
+    Ok(())
 }

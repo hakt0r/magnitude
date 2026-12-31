@@ -146,3 +146,32 @@ fn runtime_config_rejects_invalid_budgets_and_thresholds() {
     config.listen_speak.speak_threshold = 1.0;
     assert!(config.validate().is_err());
 }
+
+#[test]
+fn runtime_config_requires_audio_components_when_generating() {
+    let mut config = DuplexRuntimeConfig::new("unused.gguf").with_generate_audio(true);
+    assert!(config.validate().is_err());
+    let directory = std::env::temp_dir().join(format!(
+        "magnitude-duplex-audio-config-{}",
+        std::process::id()
+    ));
+    let token2wav = directory.join("token2wav");
+    std::fs::create_dir_all(&token2wav).unwrap();
+    let tts = directory.join("tts.gguf");
+    std::fs::write(&tts, b"tts").unwrap();
+    for name in [
+        "encoder.gguf",
+        "flow_matching.gguf",
+        "flow_extra.gguf",
+        "causal_hift.gguf",
+        "prompt_cache.gguf",
+    ] {
+        std::fs::write(token2wav.join(name), b"t2w").unwrap();
+    }
+    config.tts = Some(tts);
+    config.token2wav_dir = Some(token2wav);
+    assert!(config.validate().is_ok());
+    config.tts = Some(directory.join("missing.gguf"));
+    assert!(config.validate().is_err());
+    let _ = std::fs::remove_dir_all(&directory);
+}

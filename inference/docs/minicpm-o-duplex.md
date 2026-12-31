@@ -663,7 +663,7 @@ Stage 3 — TTS + token2wav output (engine model components on the selected devi
   (24 kHz vocoder) as Seismic programs/executor operations with backend kernels; load the voice
   prompt cache from ref WAV or `prompt_cache.gguf`; implement turn-start silence prefix (3×4218),
   mel flat prefix (2 frames), seam notch (±30 ms), and streaming flush.
-- Emit `response.spoken.delta` audio (float32, 24 kHz) when the engine TTS component is enabled.
+- Emit `response.output.delta` with `kind: "audio"` (base64 raw float32 LE, 24 kHz mono) when the engine TTS component is enabled.
 
 Stage 4 — FC tools + wiring:
 - Implement `ToolSerializerMiniCPM4Xml` system block, attribute-style `<function name=...>` tool

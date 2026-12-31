@@ -22,6 +22,7 @@ pub fn session_created(session_id: &str, model: &str, summary: &SessionSummary<'
         "config": {
             "system_prompt": summary.system_prompt,
             "tools": tools,
+            "generate_audio": summary.generate_audio,
             "max_spoken_tokens": summary.max_spoken_tokens,
             "non_spoken_budget_listen": summary.non_spoken_budget_listen,
             "non_spoken_budget_speak": summary.non_spoken_budget_speak,
@@ -146,6 +147,20 @@ pub fn spoken_events(unit: usize, result: &UnitResult) -> Vec<Value> {
     events
 }
 
+pub fn audio_events(unit: usize, result: &UnitResult) -> Vec<Value> {
+    if result.audio.is_empty() {
+        return Vec::new();
+    }
+    vec![json!({
+        "type": "response.output.delta",
+        "unit": unit,
+        "kind": "audio",
+        "audio": crate::audio::encode_f32_base64(&result.audio),
+        "sample_rate": 24_000,
+        "format": "f32le",
+    })]
+}
+
 pub fn non_spoken_end(unit: usize, result: &UnitResult) -> Value {
     json!({
         "type": "response.non_spoken.end",
@@ -181,9 +196,13 @@ pub fn unit_committed(unit: usize, result: &UnitResult) -> Value {
         "spoken_terminator": result.spoken_terminator,
         "terminator": result.non_spoken_terminator,
         "tool_calls": tool_calls,
+        "audio_samples": result.audio.len(),
+        "audio_tokens": result.audio_tokens,
         "position_after": result.position_after,
         "timings": {
             "llm_ms": timings.llm_ms,
+            "tts_ms": timings.tts_ms,
+            "token2wav_ms": timings.token2wav_ms,
             "total_ms": timings.total_ms,
         },
     })
@@ -193,6 +212,7 @@ pub fn unit_finished_events(unit: usize, result: &UnitResult) -> Vec<Value> {
     let mut events = think_events(unit, &result.think_text);
     events.extend(tool_call_events(unit, &result.tool_calls));
     events.extend(spoken_events(unit, result));
+    events.extend(audio_events(unit, result));
     events.push(non_spoken_end(unit, result));
     events.push(unit_committed(unit, result));
     events

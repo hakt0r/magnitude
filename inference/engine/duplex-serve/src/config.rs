@@ -8,12 +8,22 @@ use serde_json::Value;
 
 use crate::protocol::{SessionInit, SessionSummary};
 
+const TOKEN2WAV_FILES: [&str; 5] = [
+    "encoder.gguf",
+    "flow_matching.gguf",
+    "flow_extra.gguf",
+    "causal_hift.gguf",
+    "prompt_cache.gguf",
+];
+
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are operating in duplex Agent mode. The timeline is organized into units of approximately one second. In the user_audio_slot, you receive the user's speech for the current unit. When you need to speak, make a speak decision in the ai_spoken_slot and generate the text to be spoken during the current unit; otherwise, make a listen decision. In the ai_non_spoken_slot, you may generate tool_call content, but you must not generate think content; if no additional action is needed, generate no_action. In the input_event_slot, you receive tool results or other independent event information. Unless there are other special requirements, you must follow these interaction principles: you should not speak while the user is speaking. You should begin replying to the user in the unit where the user finishes expressing their intent. If the user's intent can be answered without any tool call, you should only generate the text to be spoken in the ai_spoken_slot. If the user's request requires a tool call to fulfill, then in that same unit you should begin generating a short filler sentence in the ai_spoken_slot to acknowledge the task, and at the same time begin the tool call content in the ai_non_spoken_slot of the same unit.";
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
     pub model: PathBuf,
     pub audio: Option<PathBuf>,
+    pub tts: Option<PathBuf>,
+    pub token2wav_dir: Option<PathBuf>,
     pub served_model: String,
     pub device: DeviceRequest,
     pub context_tokens: usize,
@@ -29,6 +39,8 @@ impl ServerConfig {
         Self {
             model: model.into(),
             audio: None,
+            tts: None,
+            token2wav_dir: None,
             served_model: "minicpm-o5-5-realtime".to_owned(),
             device: DeviceRequest::Automatic,
             context_tokens: 8192,
@@ -52,6 +64,19 @@ impl ServerConfig {
                 return Err(format!("audio GGUF does not exist: {}", audio.display()));
             }
         }
+        if let Some(tts) = &self.tts {
+            if !tts.is_file() {
+                return Err(format!("TTS GGUF does not exist: {}", tts.display()));
+            }
+        }
+        if let Some(directory) = &self.token2wav_dir {
+            for name in TOKEN2WAV_FILES {
+                let path = directory.join(name);
+                if !path.is_file() {
+                    return Err(format!("token2wav GGUF does not exist: {}", path.display()));
+                }
+            }
+        }
         if self.context_tokens == 0 {
             return Err("context tokens must be positive".into());
         }
@@ -65,17 +90,18 @@ impl ServerConfig {
         if init.fc_duplex == Some(false) {
             return Err("fc_duplex must be true; only FC duplex mode is supported".into());
         }
-        if init.generate_audio == Some(true) {
-            return Err(
-                "generate_audio is not supported: the engine TTS component is not yet integrated"
-                    .into(),
-            );
-        }
         let mut config = DuplexRuntimeConfig::new(&self.model)
             .with_device(self.device)
-            .with_context_tokens(self.context_tokens);
+            .with_context_tokens(self.context_tokens)
+            .with_generate_audio(init.generate_audio.unwrap_or(false));
         if let Some(audio) = &self.audio {
             config = config.with_audio(audio.clone());
+        }
+        if let Some(tts) = &self.tts {
+            config = config.with_tts(tts.clone());
+        }
+        if let Some(directory) = &self.token2wav_dir {
+            config = config.with_token2wav_dir(directory.clone());
         }
         if let Some(bound) = self.weight_bound {
             config = config.with_weight_bound(bound);
@@ -121,6 +147,7 @@ pub fn session_summary<'a>(
     SessionSummary {
         system_prompt: config.system_prompt.as_deref(),
         tools: &config.tools,
+        generate_audio: config.generate_audio,
         max_spoken_tokens: config.max_spoken_tokens,
         non_spoken_budget_listen: config.non_spoken_budget_listen,
         non_spoken_budget_speak: config.non_spoken_budget_speak,

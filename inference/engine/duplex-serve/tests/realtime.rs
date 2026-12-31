@@ -96,6 +96,7 @@ fn realtime_websocket_session_lifecycle_and_events() {
             "response.tool_call.done",
             "response.spoken.delta",
             "response.spoken.end",
+            "response.output.delta",
             "response.non_spoken.end",
             "response.unit.committed",
         ] {
@@ -113,7 +114,15 @@ fn realtime_websocket_session_lifecycle_and_events() {
         assert_eq!(committed["unit"], 0);
         assert_eq!(committed["text"], "Hello, let me check.");
         assert_eq!(committed["timings"]["total_ms"], 10.0);
+        assert_eq!(committed["audio_samples"], 2);
+        assert_eq!(committed["audio_tokens"], 1);
         assert_eq!(committed["tool_calls"][0]["tool_call_id"], call_id);
+        let audio = events
+            .iter()
+            .find(|event| event["type"] == "response.output.delta")
+            .unwrap();
+        assert_eq!(audio["kind"], "audio");
+        assert!(audio["audio"].as_str().is_some_and(|audio| !audio.is_empty()));
 
         send_json(
             &mut ws,

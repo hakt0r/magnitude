@@ -28,6 +28,7 @@ const ENCODER_GEOMETRY_VALID_MEL: usize = 10;
 pub(crate) struct Token2WavConfig {
     pub(crate) hift_seed: u64,
     pub(crate) flow_noise_seed: u64,
+    pub(crate) duplex_flush: bool,
 }
 
 impl Default for Token2WavConfig {
@@ -35,6 +36,18 @@ impl Default for Token2WavConfig {
         Self {
             hift_seed: 0,
             flow_noise_seed: 0,
+            duplex_flush: false,
+        }
+    }
+}
+
+impl Token2WavConfig {
+    /// The duplex runtime's flush policy: no first-flush minimum, no short-turn
+    /// padding, no non-final one-second padding and no empty final flush.
+    pub(crate) fn duplex() -> Self {
+        Self {
+            duplex_flush: true,
+            ..Self::default()
         }
     }
 }
@@ -62,6 +75,18 @@ impl Default for Policy {
             short_turn_pad_to: 8,
             left_pad_non_final_to_1s: true,
             flush_empty_final_chunk: true,
+        }
+    }
+}
+
+impl Policy {
+    fn duplex() -> Self {
+        Self {
+            first_flush_min: None,
+            short_turn_pad_to: 0,
+            left_pad_non_final_to_1s: false,
+            flush_empty_final_chunk: false,
+            ..Self::default()
         }
     }
 }
@@ -152,7 +177,11 @@ impl Token2WavEngine {
             ));
         }
         let flow_noise = torch_randn_1d(config.flow_noise_seed, 80 * FLOW_NOISE_FRAMES);
-        let policy = Policy::default();
+        let policy = if config.duplex_flush {
+            Policy::duplex()
+        } else {
+            Policy::default()
+        };
         let mut engine = Self {
             charges,
             caches,
