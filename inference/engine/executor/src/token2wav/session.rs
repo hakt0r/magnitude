@@ -146,29 +146,28 @@ pub(crate) struct Token2WavEngine {
 impl Token2WavEngine {
     pub(crate) fn open(
         device: &Device,
+        charges: &Charges,
         artifacts: &Token2WavArtifacts<'_>,
         config: Token2WavConfig,
     ) -> Result<Self, String> {
-        let charges = Charges::tally(device);
-        let bank = WeightBank::load(artifacts, &charges).map_err(|e| format!("weights: {e}"))?;
-        let prompt = load_prompt(artifacts.prompt, &charges).map_err(|e| format!("prompt: {e}"))?;
-        let caches =
-            build_caches(artifacts.prompt, &charges).map_err(|e| format!("caches: {e}"))?;
-        let encoder = EncoderGraph::build(device, &bank, &prompt, &caches, &charges)
+        let bank = WeightBank::load(artifacts, charges).map_err(|e| format!("weights: {e}"))?;
+        let prompt = load_prompt(artifacts.prompt, charges).map_err(|e| format!("prompt: {e}"))?;
+        let caches = build_caches(artifacts.prompt, charges).map_err(|e| format!("caches: {e}"))?;
+        let encoder = EncoderGraph::build(device, &bank, &prompt, &caches, charges)
             .map_err(|e| format!("encoder: {e}"))?;
-        let flow = FlowGraph::build(device, &bank, &prompt, &caches, &charges)
+        let flow = FlowGraph::build(device, &bank, &prompt, &caches, charges)
             .map_err(|e| format!("flow: {e}"))?;
-        let euler = EulerGraph::build(device, &charges).map_err(|e| format!("euler: {e}"))?;
-        let mut speaker = SpeakerGraph::build(device, &bank, &charges)
+        let euler = EulerGraph::build(device, charges).map_err(|e| format!("euler: {e}"))?;
+        let mut speaker = SpeakerGraph::build(device, &bank, charges)
             .map_err(|e| format!("speaker build: {e}"))?;
-        let f0 = F0Graph::build(device, &bank, &charges).map_err(|e| format!("f0: {e}"))?;
+        let f0 = F0Graph::build(device, &bank, charges).map_err(|e| format!("f0: {e}"))?;
         let source =
-            SourceGraph::build(device, &bank, &charges).map_err(|e| format!("source: {e}"))?;
+            SourceGraph::build(device, &bank, charges).map_err(|e| format!("source: {e}"))?;
         let decode =
-            DecodeGraph::build(device, &bank, &charges).map_err(|e| format!("decode: {e}"))?;
+            DecodeGraph::build(device, &bank, charges).map_err(|e| format!("decode: {e}"))?;
         let prompt_spk = Self::read_prompt_spk(&prompt).map_err(|e| format!("prompt spk: {e}"))?;
         let spks = speaker
-            .run(&charges, &prompt_spk)
+            .run(charges, &prompt_spk)
             .map_err(|e| format!("speaker run: {e}"))?;
         if spks.len() != 80 {
             return Err(format!(
@@ -183,7 +182,7 @@ impl Token2WavEngine {
             Policy::default()
         };
         let mut engine = Self {
-            charges,
+            charges: charges.share(),
             caches,
             encoder,
             flow,

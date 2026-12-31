@@ -108,9 +108,14 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             hift: components.hift(),
             prompt: components.prompt(),
         };
-        let engine =
-            Token2WavEngine::open(self.domain.device(), &artifacts, Token2WavConfig::duplex())
-                .map_err(DomainError::Input)?;
+        let charges = self.component_charges();
+        let engine = Token2WavEngine::open(
+            self.domain.device(),
+            &charges,
+            &artifacts,
+            Token2WavConfig::duplex(),
+        )
+        .map_err(DomainError::Input)?;
         *self.token2wav_engine.borrow_mut() = Some(Box::new(engine));
         Ok(())
     }

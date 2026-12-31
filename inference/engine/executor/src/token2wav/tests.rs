@@ -139,7 +139,9 @@ fn golden_default_voice() {
         duplex_flush: false,
     };
     for (name, device) in devices() {
-        let mut engine = Token2WavEngine::open(&device, &artifacts, config).expect("engine opens");
+        let charges = seismic::Charges::tally(&device);
+        let mut engine =
+            Token2WavEngine::open(&device, &charges, &artifacts, config).expect("engine opens");
         let (mel, frames) = engine.synthesize_mel(&tokens).expect("mel");
         assert_eq!(frames, mel_frames, "{name} mel frames");
         let mel_max = stats(&format!("{name} mel"), &mel, &golden_time_major);
@@ -178,7 +180,9 @@ fn streaming_session_smoke() {
         flow_noise_seed: 0,
         duplex_flush: false,
     };
-    let mut engine = Token2WavEngine::open(&device, &artifacts, config).expect("engine opens");
+    let charges = seismic::Charges::tally(&device);
+    let mut engine =
+        Token2WavEngine::open(&device, &charges, &artifacts, config).expect("engine opens");
     let chunk: Vec<u32> = (0..30u32).map(|i| 100 + i * 3).collect();
     let first = engine.push_tokens(&chunk, false).expect("first chunk");
     let tail = engine.finish().expect("finish");
@@ -197,7 +201,8 @@ fn streaming_session_smoke() {
         "one 25-token chunk plus first-chunk pad"
     );
     assert_eq!(tail.len(), 11_520, "8-token final chunk with decoder delay");
-    let mut engine2 = Token2WavEngine::open(&device, &artifacts, config).expect("engine opens");
+    let mut engine2 =
+        Token2WavEngine::open(&device, &charges, &artifacts, config).expect("engine opens");
     engine2.reset_turn().expect("reset");
     let empty = engine2.finish().expect("empty final flush");
     println!("empty final flush: {} samples", empty.len());
@@ -241,8 +246,11 @@ fn duplex_tts_to_token2wav_chain() {
         duplex_flush: true,
         ..Token2WavConfig::default()
     };
-    let mut t2w = Token2WavEngine::open(&device, &artifacts, config).expect("token2wav opens");
-    let mut tts = TtsEngine::open(&device, &tts_artifact, &description).expect("TTS opens");
+    let charges = seismic::Charges::tally(&device);
+    let mut t2w =
+        Token2WavEngine::open(&device, &charges, &artifacts, config).expect("token2wav opens");
+    let mut tts =
+        TtsEngine::open(&device, &charges, &tts_artifact, &description).expect("TTS opens");
     let zeros = vec![0.0f32; description.projector_input as usize];
     let rows = [TtsConditionToken {
         token: 10,

@@ -8,8 +8,10 @@ decisions.
 
 Audio input is wired to the native engine audio-encoder component (streaming
 Whisper mel on the host, encoder/projector/pool on the Seismic device) through
-`DirectDomain::encode_audio` and the unit's conditioning rows. TTS and
-token2wav are not integrated yet, so no audio output is generated.
+`DirectDomain::encode_audio` and the unit's conditioning rows. With
+`generate_audio` enabled, each unit's spoken hidden rows also drive the native
+TTS decoder and token2wav synthesis components on the same device, returning
+24 kHz PCM in `UnitResult::audio`.
 
 ## Architecture
 
@@ -80,8 +82,9 @@ threading and current scope are in
 
 ## Known gaps / risks
 
-- TTS and token2wav await their engine components; there is no CPU fallback.
-  Audio input runs on the engine audio component.
+- Audio input, TTS and token2wav all run on the engine components; there is no
+  CPU fallback. Audio output is emitted after unit completion, not incrementally
+  while the unit runs.
 - The realtime server is a synchronous per-unit subset: no token-level event
   streaming or barge-in cancellation; each session reloads the model (~160 s).
 - The persistent sequence grows until the executor's memory capacity refuses

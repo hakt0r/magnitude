@@ -5943,6 +5943,15 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         &self.domain
     }
 
+    /// Charges for an optional component opened after the load (the TTS
+    /// decoder and token2wav synthesis graphs): committed component entries
+    /// of this domain's ledgers that grow as the component allocates.
+    pub fn component_charges(&self) -> seismic::Charges {
+        self.resources
+            .ledgers()
+            .component_charges(self.domain.device())
+    }
+
     /// Pre-claimed [`crate::memory::ledger::CommittedKind::Measurement`] room
     /// for an in-process measurement run on this domain's device beside it
     /// ([`crate::memory::ledger::DeviceLedgers::claim_measurement`]):

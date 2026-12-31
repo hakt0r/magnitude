@@ -195,6 +195,22 @@ It requires the `websockets` Python package. It sends 16 kHz mono WAV audio,
 collects `response.output.delta` audio while `generate_audio` is true, and
 writes the 24 kHz result with `--out`.
 
+## Live microphone client
+
+`scripts/duplex-live.html` is a self-contained browser client for talking to a
+running server: it captures the microphone (sent as 16 kHz mono raw float32
+units), plays the returned 24 kHz PCM, and shows the spoken transcript,
+decisions and per-unit timings. Serve it on localhost (a secure context is
+required for microphone access) and open the page:
+
+```
+python3 -m http.server 8090 --bind 127.0.0.1 --directory scripts
+xdg-open http://127.0.0.1:8090/duplex-live.html
+```
+
+The page connects to `ws://127.0.0.1:8085/v1/realtime?model=minicpm-o5-5-realtime`
+by default (editable in the page) and sends `generate_audio: true` on start.
+
 ## Known gaps
 
 * Audio input and output are wired to the native audio, TTS and token2wav

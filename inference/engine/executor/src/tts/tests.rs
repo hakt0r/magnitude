@@ -152,7 +152,8 @@ fn condition_and_generation_match_on_cpu_and_vulkan() {
     });
     let artifact = GgufArtifact::open(&path).unwrap();
     for device in devices() {
-        let mut engine = TtsEngine::open(&device, &artifact, &description).unwrap();
+        let charges = seismic::Charges::tally(&device);
+        let mut engine = TtsEngine::open(&device, &charges, &artifact, &description).unwrap();
         let row = engine
             .condition
             .run(&engine.charges, &[0.0; 4], 2, false)
@@ -218,7 +219,8 @@ fn real_tts_gguf_runs_when_configured() {
     }
     devices.push(crate::test_support::open_backend(&catalog, BackendName::Cpu).expect("CPU opens"));
     for device in devices {
-        let mut engine = TtsEngine::open(&device, &artifact, &description).unwrap();
+        let charges = seismic::Charges::tally(&device);
+        let mut engine = TtsEngine::open(&device, &charges, &artifact, &description).unwrap();
         let zeros = vec![0.0f32; description.projector_input as usize];
         let first = engine
             .condition

@@ -66,7 +66,8 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         let artifact = package
             .tts()
             .ok_or_else(|| DomainError::invariant("the package has no TTS component"))?;
-        let engine = TtsEngine::open(self.domain.device(), artifact, description)
+        let charges = self.component_charges();
+        let engine = TtsEngine::open(self.domain.device(), &charges, artifact, description)
             .map_err(DomainError::Input)?;
         *self.tts_engine.borrow_mut() = Some(engine);
         Ok(())

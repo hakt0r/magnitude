@@ -54,16 +54,16 @@ pub(crate) struct TtsEngine {
 impl TtsEngine {
     pub(crate) fn open(
         device: &Device,
+        charges: &Charges,
         artifact: &GgufArtifact,
         description: &TtsDescription,
     ) -> Result<Box<Self>, String> {
-        let charges = Charges::tally(device);
-        let condition = ConditionGraph::build(device, artifact, description, &charges)?;
-        let embed = EmbedGraph::build(device, artifact, description, &charges)?;
-        let decoder = DecoderGraph::build(device, artifact, description, &charges)?;
+        let condition = ConditionGraph::build(device, artifact, description, charges)?;
+        let embed = EmbedGraph::build(device, artifact, description, charges)?;
+        let decoder = DecoderGraph::build(device, artifact, description, charges)?;
         Ok(Box::new(Self {
             description: description.clone(),
-            charges,
+            charges: charges.share(),
             condition,
             embed,
             decoder,
