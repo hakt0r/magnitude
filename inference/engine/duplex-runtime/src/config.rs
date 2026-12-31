@@ -17,6 +17,9 @@ pub struct DuplexRuntimeConfig {
     pub weight_bound: Option<WeightBound>,
     pub kernel_cache: Option<PathBuf>,
     pub system_prompt: Option<String>,
+    /// Reference voice PCM (mono, 16 kHz) placed in the system prompt's
+    /// audio segment so the model speaks with that voice.
+    pub system_audio: Option<Vec<f32>>,
     pub tools: Vec<OpenAIToolDefinition>,
     pub tool_serializer: ToolSerializer,
     pub listen_speak: ListenSpeakConfig,
@@ -39,6 +42,7 @@ impl DuplexRuntimeConfig {
             weight_bound: None,
             kernel_cache: None,
             system_prompt: None,
+            system_audio: None,
             tools: Vec::new(),
             tool_serializer: ToolSerializer::MiniCpm4Xml,
             listen_speak: ListenSpeakConfig::default(),
@@ -151,6 +155,11 @@ impl DuplexRuntimeConfig {
         self
     }
 
+    pub fn with_system_audio(mut self, pcm: Vec<f32>) -> Self {
+        self.system_audio = Some(pcm);
+        self
+    }
+
     pub fn with_tools(mut self, tools: Vec<OpenAIToolDefinition>) -> Self {
         self.tools = tools;
         self
@@ -167,6 +176,9 @@ impl DuplexRuntimeConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.system_audio.as_ref().is_some_and(|pcm| pcm.is_empty()) {
+            return Err("system audio has no samples".into());
+        }
         if let Some(audio) = &self.audio {
             if !audio.is_file() {
                 return Err(format!("audio GGUF does not exist: {}", audio.display()));

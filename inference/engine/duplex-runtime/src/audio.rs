@@ -34,6 +34,10 @@ impl AudioFrontend {
         }))
     }
 
+    pub fn chunk_size(&self) -> usize {
+        self.mel.chunk_size()
+    }
+
     pub fn prepare(&mut self, pcm: &[f32]) -> Result<PreparedAudioInput> {
         if pcm.is_empty() {
             return Err(Error::config("audio unit carries no samples"));

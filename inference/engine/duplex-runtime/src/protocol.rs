@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use magnitude_duplex::{
     build_system_prefill_plan, resolve_span, unit_prefill_ids, Abstract, Actor, ClosedSpan,
-    FsmConfig, InputEvent, LayoutError, OpenAIToolDefinition, PrefillPart, ProtocolConstraint,
-    ProtocolViolation, ProtocolVocab, SpanTokens, SpecialTokenKey, Symbol, SystemSegment,
-    ToolSerializer, WrapperKind, AUDIO_PLACEHOLDERS_PER_UNIT,
+    FsmConfig, InputEvent, LayoutError, OpenAIToolDefinition, ProtocolConstraint,
+    ProtocolViolation, ProtocolVocab, SpanTokens, SpecialTokenKey, Symbol, SystemPrefillPlan,
+    SystemSegment, ToolSerializer, WrapperKind, AUDIO_PLACEHOLDERS_PER_UNIT,
 };
 
 use crate::error::{Error, Result};
@@ -121,36 +121,30 @@ impl DuplexProtocol {
         index
     }
 
-    pub fn system_prefill_ids(
+    /// The system prompt layout: the text segment when present followed by the
+    /// reference-audio segment when the session has reference audio.
+    pub fn system_prefill_plan(
         &self,
         vocab: &Vocab,
         text: &str,
+        audio: bool,
         tools: &[OpenAIToolDefinition],
-    ) -> Result<Vec<u32>> {
-        let segments = if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![SystemSegment::Text(text.to_owned())]
-        };
-        let plan = build_system_prefill_plan(
+    ) -> Result<SystemPrefillPlan> {
+        let mut segments = Vec::new();
+        if !text.is_empty() {
+            segments.push(SystemSegment::Text(text.to_owned()));
+        }
+        if audio {
+            segments.push(SystemSegment::Audio);
+        }
+        Ok(build_system_prefill_plan(
             vocab.protocol(),
             &segments,
             tools,
             self.serializer,
             true,
             &mut |text| vocab.encode_ordinary(text),
-        )?;
-        if plan.audio_segment_count != 0
-            || plan
-                .parts
-                .iter()
-                .any(|part| matches!(part, PrefillPart::Audio { .. }))
-        {
-            return Err(Error::config(
-                "system audio segments are not supported in this pass",
-            ));
-        }
-        Ok(plan.audit_token_ids)
+        )?)
     }
 
     pub fn begin_unit(

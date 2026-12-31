@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use magnitude_duplex_serve::config::{load_tools_file, ServerConfig};
+use magnitude_duplex_serve::config::{load_reference_audio, load_tools_file, ServerConfig};
 use magnitude_duplex_serve::serve;
 use magnitude_duplex_serve::ServerState;
 use magnitude_executor::platform::DeviceRequest;
@@ -42,6 +42,12 @@ struct Cli {
     device_room: Option<u64>,
     #[arg(long, env = "MINICPM_O_SYSTEM")]
     system_prompt: Option<String>,
+    #[arg(
+        long,
+        env = "MINICPM_O_REF_AUDIO",
+        help = "Reference-voice WAV (16 kHz mono) for the system audio segment; 'none' disables it"
+    )]
+    ref_audio: Option<String>,
     #[arg(long, help = "JSON array of OpenAI function tool definitions")]
     tools_file: Option<PathBuf>,
     #[arg(long, default_value_t = 900)]
@@ -72,6 +78,7 @@ fn build_config(cli: Cli) -> Result<ServerConfig, String> {
     config.weight_bound = weight_bound;
     config.kernel_cache = cli.kernel_cache;
     config.system_prompt = cli.system_prompt;
+    config.system_audio = load_reference_audio(cli.ref_audio.as_deref())?;
     config.tools = tools;
     config.max_session_seconds = cli.max_session_seconds;
     config.validate()?;

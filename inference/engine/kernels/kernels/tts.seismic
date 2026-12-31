@@ -4,9 +4,10 @@
 # gathers are the audio, vision and target entries (`audio_linear`,
 # `vision_norm`, `vision_linear`, `embedding_rows`).
 
-# The Llama half-split rotary embedding of one head row: pair `p` turns
-# columns `p` and `p + P` by `position * base^(-2p / W)`. `log_base` is
-# `ln(base)`.
+# The llama-arch rotary embedding of one head row: the TTS GGUF stores q/k in
+# llama.cpp's RoPE-permuted layout (the converter interleaves the HF half-split
+# pairs), so pair `p` turns adjacent columns `2p` and `2p + 1` by
+# `position * base^(-2p / W)`. `log_base` is `ln(base)`.
 fn tts_rope[H, W](x: &tensor[H, W] A, positions: &tensor[1] i32, log_base: f32)
     -> tensor[H, W] A where W % 2 == 0 and W >= 2:
     let mut result = tensor[H, W] A
@@ -17,10 +18,10 @@ fn tts_rope[H, W](x: &tensor[H, W] A, positions: &tensor[1] i32, log_base: f32)
             let angle = position * exp(-log_base * f32(2 * pair) / f32(W))
             let cosine = cos(angle)
             let sine = sin(angle)
-            let first = f32(x[head, pair])
-            let second = f32(x[head, pair + pairs])
-            result[head, pair] = first * cosine - second * sine
-            result[head, pair + pairs] = second * cosine + first * sine
+            let first = f32(x[head, 2 * pair])
+            let second = f32(x[head, 2 * pair + 1])
+            result[head, 2 * pair] = first * cosine - second * sine
+            result[head, 2 * pair + 1] = second * cosine + first * sine
     return result
 
 native tts_rope for vulkan from "vulkan/tts_rope.comp":

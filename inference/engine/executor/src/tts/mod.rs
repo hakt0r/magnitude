@@ -89,6 +89,7 @@ impl TtsEngine {
         if sampling.seed != 0 {
             self.rng = sampling.seed;
         }
+        let turn_start = self.position == 0;
         let hidden_dim = self.description.projector_input as usize;
         let zeros = vec![0.0f32; hidden_dim];
         let mut condition_rows = Vec::with_capacity(input.tokens.len() + 2);
@@ -116,13 +117,25 @@ impl TtsEngine {
             self.description.audio_bos as u32,
             false,
         )?);
+        self.run_condition_rows(&condition_rows, input.end_of_turn, turn_start, sampling)
+    }
+
+    /// Run one chunk from fully materialized condition rows: prefill them, then
+    /// sample and feed audio tokens up to the unit budget.
+    fn run_condition_rows(
+        &mut self,
+        condition_rows: &[Vec<f32>],
+        end_of_turn: bool,
+        turn_start: bool,
+        sampling: TtsSampling,
+    ) -> Result<TtsChunk, String> {
         let needed = condition_rows.len() as u64;
         if self.position.saturating_add(needed) > self.description.context_limit {
             return Err("the TTS decoder context is exhausted".to_owned());
         }
         let mut logits = Vec::new();
         let mut hidden = Vec::new();
-        for row in &condition_rows {
+        for row in condition_rows {
             let position = self.position as u32;
             self.position += 1;
             let (row_logits, row_hidden) = self.decoder.run(&self.charges, row, position)?;
@@ -131,7 +144,7 @@ impl TtsEngine {
         }
         let eos = self.description.audio_eos as usize;
         let max_new = self.description.max_new_tokens as usize;
-        let min_new = if input.end_of_turn || self.position == 0 {
+        let min_new = if end_of_turn || turn_start {
             0
         } else {
             max_new
@@ -154,7 +167,7 @@ impl TtsEngine {
             logits = next_logits;
             hidden = next_hidden;
         }
-        if input.end_of_turn {
+        if end_of_turn {
             self.position = 0;
         }
         Ok(TtsChunk {
@@ -171,16 +184,23 @@ impl TtsEngine {
         eos: usize,
         suppress_eos: bool,
     ) -> u32 {
-        let mut adjusted: Vec<f32> = if sampling.temperature > 0.0 {
+        // The duplex chunk policy (official `generate_chunk` / `TTSGraphRunner`):
+        // temperature scaling, then `RepetitionPenaltyLogitsProcessor` over the
+        // unique tokens this chunk generated, then a full-vocabulary multinomial.
+        // No top-k/top-p warpers apply on the streaming path.
+        let mut adjusted = logits.to_vec();
+        if sampling.temperature > 0.0 {
             let scale = 1.0 / sampling.temperature;
-            logits.iter().map(|value| value * scale).collect()
-        } else {
-            logits.to_vec()
-        };
+            for value in &mut adjusted {
+                *value *= scale;
+            }
+        }
         let penalty = sampling.repetition_penalty;
         if penalty != 1.0 {
-            let window = generated.len().saturating_sub(16);
-            for &token in &generated[window..] {
+            for (index, &token) in generated.iter().enumerate() {
+                if generated[..index].contains(&token) {
+                    continue;
+                }
                 if let Some(value) = adjusted.get_mut(token as usize) {
                     if *value < 0.0 {
                         *value *= penalty;

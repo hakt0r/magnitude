@@ -16,9 +16,9 @@ fn tts_rope<L: Isa, E: Elements>(_l: L, cx: &Context<'_, E>, group: [u64; 3], sh
     for pair in 0..pairs {
         let angle = position * (-log_base * (2 * pair) as f32 / width as f32).exp();
         let (sine, cosine) = angle.sin_cos();
-        let (first, second) = (values[pair], values[pair + pairs]);
-        rotated[pair] = first * cosine - second * sine;
-        rotated[pair + pairs] = second * cosine + first * sine;
+        let (first, second) = (values[2 * pair], values[2 * pair + 1]);
+        rotated[2 * pair] = first * cosine - second * sine;
+        rotated[2 * pair + 1] = second * cosine + first * sine;
     }
     // SAFETY: each work item writes its own head row.
     activation::store::<E::A>(rotated, unsafe { cx.result_0().row_mut([head, 0]) });

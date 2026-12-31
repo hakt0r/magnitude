@@ -1,7 +1,8 @@
 //! The TTS entries (`tts_*` in tts.seismic) on the host's accelerator and on
 //! the CPU, checked against their portable bodies run by the Seismic
-//! interpreter: the Llama half-split rotary embedding, causal single-row
-//! attention over a persistent KV cache and the semantic-condition merge.
+//! interpreter: the llama-arch rotary embedding over the GGUF's RoPE-permuted
+//! q/k layout, causal single-row attention over a persistent KV cache and the
+//! semantic-condition merge.
 
 mod common;
 mod declared;
@@ -272,6 +273,73 @@ fn rope_matches_its_portable_body() {
 }
 
 #[test]
+fn rope_rotates_adjacent_columns() {
+    let module = crate::common::kernels();
+    for device in devices() {
+        let charges = seismic::Charges::tally(&device);
+        let (heads, width, position) = (2usize, 8usize, 3i32);
+        let mut values = vec![0.0f32; heads * width];
+        // Head 1 holds the first member of pair 1 (columns 2, 3) and the second
+        // member of pair 2 (columns 4, 5).
+        values[width + 2] = 1.0;
+        values[width + 5] = 1.0;
+        let dtype = DType::F32;
+        let x = Host::new(dtype, &[heads, width], values);
+        let positions = Host::ints(&[1], [position]);
+        let log_base = 10_000.0f32.ln();
+        let kernel = declared::prepared(
+            &device,
+            &tts_rope::native_entry_with(tts_rope::Elements { A: x.element() }),
+            &specialization_on(&device, &[("H", heads), ("W", width), ("P", width / 2)]),
+        )
+        .unwrap();
+        let tensor = |host: &Host| host.tensor(&device);
+        let result = kernel
+            .call(
+                &charges,
+                tts_rope::Args {
+                    x: &tensor(&x),
+                    positions: &tensor(&positions),
+                    log_base,
+                },
+            )
+            .unwrap()
+            .value;
+        let mut expected = vec![0.0f32; heads * width];
+        let angle1 = position as f32 * (-log_base * 2.0 / width as f32).exp();
+        expected[width + 2] = angle1.cos();
+        expected[width + 3] = angle1.sin();
+        let angle2 = position as f32 * (-log_base * 4.0 / width as f32).exp();
+        expected[width + 4] = -angle2.sin();
+        expected[width + 5] = angle2.cos();
+        relative_error(
+            &format!("tts_rope pairs {:?}", device.backend()),
+            &read_values(&result),
+            &expected,
+            2e-2,
+            2e-3,
+        );
+        let interpreted = interpret(
+            &module,
+            "tts_rope",
+            &[("A", dtype)],
+            &[
+                Input::Tensor(&x),
+                Input::Tensor(&positions),
+                Input::F32(log_base),
+            ],
+        );
+        relative_error(
+            &format!("tts_rope pairs portable {:?}", device.backend()),
+            &interpreted,
+            &expected,
+            2e-2,
+            2e-3,
+        );
+    }
+}
+
+#[test]
 fn attention_matches_its_portable_body() {
     let module = crate::common::kernels();
     for device in devices() {
@@ -303,10 +371,7 @@ fn attention_matches_its_portable_body() {
             let kernel = declared::prepared(
                 &device,
                 &tts_attention::native_entry_with(tts_attention::Elements { A: query.element() }),
-                &specialization_on(
-                    &device,
-                    &[("H", heads), ("W", width), ("T", tokens)],
-                ),
+                &specialization_on(&device, &[("H", heads), ("W", width), ("T", tokens)]),
             )
             .unwrap();
             let tensor = |host: &Host| host.tensor(&device);

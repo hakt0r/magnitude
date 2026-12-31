@@ -48,7 +48,7 @@ pub struct SpokenEntry {
 }
 
 impl DuplexRuntime {
-    fn encode_audio(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+    pub(crate) fn encode_audio(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
         let front = self.audio.as_mut().ok_or_else(|| {
             Error::unsupported("audio input requires the model's engine audio component")
         })?;

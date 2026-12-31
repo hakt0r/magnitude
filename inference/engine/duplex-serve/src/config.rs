@@ -16,7 +16,11 @@ const TOKEN2WAV_FILES: [&str; 5] = [
     "prompt_cache.gguf",
 ];
 
-pub const DEFAULT_SYSTEM_PROMPT: &str = "You are operating in duplex Agent mode. The timeline is organized into units of approximately one second. In the user_audio_slot, you receive the user's speech for the current unit. When you need to speak, make a speak decision in the ai_spoken_slot and generate the text to be spoken during the current unit; otherwise, make a listen decision. In the ai_non_spoken_slot, you may generate tool_call content, but you must not generate think content; if no additional action is needed, generate no_action. In the input_event_slot, you receive tool results or other independent event information. Unless there are other special requirements, you must follow these interaction principles: you should not speak while the user is speaking. You should begin replying to the user in the unit where the user finishes expressing their intent. If the user's intent can be answered without any tool call, you should only generate the text to be spoken in the ai_spoken_slot. If the user's request requires a tool call to fulfill, then in that same unit you should begin generating a short filler sentence in the ai_spoken_slot to acknowledge the task, and at the same time begin the tool call content in the ai_non_spoken_slot of the same unit.";
+pub const DEFAULT_SYSTEM_PROMPT: &str = "You are operating in duplex Agent mode. The timeline is organized into units of approximately one second. In the user_audio_slot, you receive the user's speech for the current unit. When you need to speak, make a speak decision in the ai_spoken_slot and generate the text to be spoken during the current unit; otherwise, make a listen decision. In the ai_non_spoken_slot, you may generate tool_call content, but you must not generate think content; if no additional action is needed, generate no_action. In the input_event_slot, you receive tool results or other independent event information. Unless there are other special requirements, you must follow these interaction principles: you should not speak while the user is speaking. You should begin replying to the user in the unit where the user finishes expressing their intent. If the user's intent can be answered without any tool call, you should only generate the text to be spoken in the ai_spoken_slot. If the user's request requires a tool call to fulfill, then in that same unit you should begin generating a short filler sentence in the ai_spoken_slot to acknowledge the task, and at the same time begin generating the tool call content in the ai_non_spoken_slot of that same unit. Speak using the voice in the following audio.";
+
+/// The default reference-voice clip of the duplex demo, matching the voice the
+/// shipped token2wav prompt cache was built from.
+pub const DEFAULT_REF_AUDIO_WAV: &[u8] = include_bytes!("../assets/default_ref_audio.wav");
 
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -30,6 +34,8 @@ pub struct ServerConfig {
     pub weight_bound: Option<WeightBound>,
     pub kernel_cache: Option<PathBuf>,
     pub system_prompt: Option<String>,
+    /// Reference voice PCM (mono, 16 kHz) for the system prompt audio segment.
+    pub system_audio: Option<Vec<f32>>,
     pub tools: Vec<OpenAIToolDefinition>,
     pub max_session_seconds: u64,
 }
@@ -47,6 +53,7 @@ impl ServerConfig {
             weight_bound: None,
             kernel_cache: None,
             system_prompt: None,
+            system_audio: None,
             tools: Vec::new(),
             max_session_seconds: 900,
         }
@@ -116,6 +123,7 @@ impl ServerConfig {
                 .or_else(|| self.system_prompt.clone())
                 .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_owned()),
         );
+        config.system_audio = self.system_audio.clone();
         config.tools = init.tools.clone().unwrap_or_else(|| self.tools.clone());
         apply_budgets(&mut config, init);
         config.validate()?;
@@ -156,6 +164,25 @@ pub fn session_summary<'a>(
         speak_threshold: config.listen_speak.speak_threshold,
         language,
     }
+}
+
+/// Resolve the session's reference-voice audio: the bundled default clip, or
+/// `spec` naming a 16 kHz mono WAV file; `none` disables the system audio
+/// segment.
+pub fn load_reference_audio(spec: Option<&str>) -> Result<Option<Vec<f32>>, String> {
+    let Some(spec) = spec else {
+        return crate::audio::decode_wav(DEFAULT_REF_AUDIO_WAV)
+            .map(Some)
+            .map_err(|error| format!("default reference audio: {error}"));
+    };
+    if spec.is_empty() || spec.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let bytes =
+        std::fs::read(spec).map_err(|error| format!("reading reference audio {spec}: {error}"))?;
+    crate::audio::decode_wav(&bytes)
+        .map(Some)
+        .map_err(|error| format!("reference audio {spec}: {error}"))
 }
 
 pub fn load_tools_file(path: &Path) -> Result<Vec<OpenAIToolDefinition>, String> {

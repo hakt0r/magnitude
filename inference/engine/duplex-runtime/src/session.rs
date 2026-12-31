@@ -2,6 +2,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use magnitude_artifacts::Package;
+use magnitude_duplex::{PrefillPart, SpecialTokenKey, AUDIO_PLACEHOLDERS_PER_UNIT};
 use magnitude_engine::composition::EngineConfiguration;
 use magnitude_engine::options::{ModelMethod, ModelPolicy, PackageOptions, ProjectorSelection};
 use magnitude_executor::platform::ReleaseRate;
@@ -93,13 +94,25 @@ impl DuplexRuntime {
             spans: SpanTracker::new(),
             unit_index: 0,
         };
-        let system_tokens = runtime.protocol.system_prefill_ids(
+        runtime.domain.prepare_speech()?;
+        let system_audio = runtime.config.system_audio.clone();
+        let plan = runtime.protocol.system_prefill_plan(
             &runtime.vocab,
             runtime.config.system_prompt.as_deref().unwrap_or(""),
+            system_audio.is_some(),
             &runtime.config.tools,
         )?;
-        runtime.feed_plain(&system_tokens)?;
-        runtime.domain.prepare_speech()?;
+        for part in &plan.parts {
+            match part {
+                PrefillPart::TokenIds(ids) => runtime.feed_plain(ids)?,
+                PrefillPart::Audio { .. } => {
+                    let pcm = system_audio.as_deref().ok_or_else(|| {
+                        Error::config("a system audio segment has no reference audio")
+                    })?;
+                    runtime.feed_system_audio(pcm)?;
+                }
+            }
+        }
         Ok(runtime)
     }
 
@@ -131,6 +144,38 @@ impl DuplexRuntime {
         for chunk in tokens.chunks(max) {
             self.domain
                 .forward(chunk, WorkKind::Prefill, Demand::NONE, Vec::new(), None)?;
+        }
+        Ok(())
+    }
+
+    /// Feed the system prompt's reference-audio segment: encode the PCM through
+    /// the streaming audio frontend in the same per-second units as user audio
+    /// and place each unit's embeddings at audio-placeholder rows between the
+    /// prompt's audio markers.
+    fn feed_system_audio(&mut self, pcm: &[f32]) -> Result<()> {
+        if pcm.is_empty() {
+            return Err(Error::config("the system audio segment is empty"));
+        }
+        let placeholder = self
+            .vocab
+            .protocol()
+            .token_id(SpecialTokenKey::AudioPlaceholder)?;
+        let tokens = vec![placeholder; AUDIO_PLACEHOLDERS_PER_UNIT];
+        let mut cursor = 0usize;
+        while cursor < pcm.len() {
+            let want = self
+                .audio
+                .as_ref()
+                .map(AudioFrontend::chunk_size)
+                .ok_or_else(|| {
+                    Error::unsupported("system audio requires the model's audio component")
+                })?;
+            let end = (cursor + want).min(pcm.len());
+            let mut unit = pcm[cursor..end].to_vec();
+            unit.resize(want, 0.0);
+            cursor = end;
+            let rows = self.encode_audio(&unit)?;
+            self.feed_prefill(&tokens, Some((&rows, 0)), Demand::NONE, Vec::new())?;
         }
         Ok(())
     }
