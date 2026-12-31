@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magnitude Duplex — Live</title>
+<style>
+  :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, sans-serif; }
+  body { margin: 0; background: #0b0d12; color: #e8ecf4; min-height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 16px 24px; border-bottom: 1px solid #1d2330; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .01em; }
+  .status { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #1a2030; color: #9fb0cc; }
+  .status.live { background: #123524; color: #6ee7a8; }
+  .status.err { background: #3b1616; color: #fca5a5; }
+  main { flex: 1; display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(280px, .8fr); gap: 16px; padding: 16px 24px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: #11151f; border: 1px solid #1d2330; border-radius: 12px; padding: 16px; min-height: 0; display: flex; flex-direction: column; }
+  .label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #7d8aa5; margin-bottom: 8px; }
+  #transcript { flex: 1; overflow: auto; font-size: 15px; line-height: 1.55; white-space: pre-wrap; }
+  #transcript .turn { margin: 0 0 12px; }
+  #transcript .meta { display: block; font-size: 11px; color: #7d8aa5; margin-bottom: 3px; font-family: ui-monospace, monospace; }
+  #log { flex: 1; overflow: auto; font: 11px/1.45 ui-monospace, monospace; color: #8fa0bd; white-space: pre-wrap; }
+  .controls { display: flex; gap: 10px; align-items: center; padding: 12px 24px; border-top: 1px solid #1d2330; flex-wrap: wrap; }
+  button { background: #2563eb; color: white; border: 0; border-radius: 8px; padding: 9px 16px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.stop { background: #b91c1c; }
+  button.secondary { background: #1f2937; color: #cbd5e1; }
+  input[type=text], textarea { background: #0b0d12; border: 1px solid #2a3346; color: #e8ecf4; border-radius: 8px; padding: 8px 10px; font: inherit; }
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 60px; }
+  label { font-size: 12px; color: #9fb0cc; display: flex; gap: 6px; align-items: center; }
+  .meter { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #9fb0cc; }
+  .bar { width: 120px; height: 6px; border-radius: 3px; background: #1d2330; overflow: hidden; }
+  .bar > div { height: 100%; width: 0%; background: #3b82f6; transition: width .06s linear; }
+  .grid { display: grid; gap: 8px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .small { font-size: 12px; color: #7d8aa5; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Magnitude Duplex — Live</h1>
+  <span id="status" class="status">idle</span>
+  <span id="session" class="small"></span>
+</header>
+<main>
+  <section class="panel">
+    <div class="label">Assistant speech</div>
+    <div id="transcript"></div>
+    <div class="row" style="margin-top:12px; gap:18px;">
+      <div class="meter"><span>mic</span><div class="bar"><div id="micLevel"></div></div></div>
+      <div class="meter"><span>out</span><div class="bar"><div id="outLevel"></div></div></div>
+      <span id="stats" class="small"></span>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="label">Events</div>
+    <div id="log"></div>
+  </section>
+</main>
+<div class="controls">
+  <button id="startBtn">Start talking</button>
+  <button id="stopBtn" class="stop" disabled>Stop</button>
+  <button id="clearBtn" class="secondary">Clear</button>
+  <label><input id="dropOld" type="checkbox" checked> drop stale mic audio when behind</label>
+  <label>server <input id="url" type="text" value="ws://127.0.0.1:8085/v1/realtime?model=minicpm-o5-5-realtime" style="width: 360px;"></label>
+</div>
+<div class="controls" style="border-top:0; padding-top:0;">
+  <label style="flex:1; align-items:flex-start;">system prompt
+    <textarea id="system">You are operating in duplex Agent mode. The timeline is organized into units of approximately one second. In the user_audio_slot, you receive the user's speech for the current unit. When you need to speak, make a speak decision in the ai_spoken_slot and generate the text to be spoken during the current unit; otherwise, make a listen decision. In the ai_non_spoken_slot, you may generate tool_call content, but you must not generate think content; if no additional action is needed, generate no_action. In the input_event_slot, you receive tool results or other independent event information. Unless there are other special requirements, you must follow these interaction principles: you should not speak while the user is speaking. You should begin replying to the user in the unit where the user finishes expressing their intent. If the user's intent can be answered without any tool call, you should only generate the text to be spoken in the ai_spoken_slot. If the user's request requires a tool call to fulfill, then in that same unit you should begin generating a short filler sentence in the ai_spoken_slot to acknowledge the task, and at the same time begin the tool call content in the ai_non_spoken_slot of that same unit. Speak using the voice in the following audio.</textarea>
+  </label>
+</div>
+<script>
+const FIRST_UNIT_SAMPLES = 16480;
+const UNIT_SAMPLES = 16000;
+const statusEl = document.getElementById('status');
+const sessionEl = document.getElementById('session');
+const transcriptEl = document.getElementById('transcript');
+const logEl = document.getElementById('log');
+const statsEl = document.getElementById('stats');
+const micLevelEl = document.getElementById('micLevel');
+const outLevelEl = document.getElementById('outLevel');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+const clearBtn = document.getElementById('clearBtn');
+const dropOldEl = document.getElementById('dropOld');
+const urlInput = document.getElementById('url');
+const systemInput = document.getElementById('system');
+
+let ws = null;
+let inputCtx = null;
+let inputNode = null;
+let inputSource = null;
+let inputStream = null;
+let outputCtx = null;
+let nextPlayTime = 0;
+let running = false;
+let busy = false;
+let created = false;
+let firstUnit = true;
+let unitIndex = 0;
+const capture = { chunks: [], total: 0 };
+
+function log(...args) {
+  const line = new Date().toLocaleTimeString() + '  ' + args.map(String).join(' ');
+  logEl.textContent += line + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function setStatus(text, cls = '') {
+  statusEl.textContent = text;
+  statusEl.className = 'status ' + cls;
+}
+
+function appendTranscript(unit, text, meta) {
+  const turn = document.createElement('div');
+  turn.className = 'turn';
+  const metaEl = document.createElement('span');
+  metaEl.className = 'meta';
+  metaEl.textContent = `unit ${unit}  ${meta}`;
+  turn.appendChild(metaEl);
+  turn.appendChild(document.createTextNode(text));
+  transcriptEl.appendChild(turn);
+  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+}
+
+function resampleLinear(input, fromRate, toRate) {
+  if (fromRate === toRate) return input;
+  const ratio = fromRate / toRate;
+  const length = Math.max(1, Math.round(input.length / ratio));
+  const output = new Float32Array(length);
+  for (let i = 0; i < length; i++) {
+    const pos = i * ratio;
+    const index = Math.floor(pos);
+    const frac = pos - index;
+    const a = input[Math.min(index, input.length - 1)];
+    const b = input[Math.min(index + 1, input.length - 1)];
+    output[i] = a + (b - a) * frac;
+  }
+  return output;
+}
+
+function encodeF32Base64(samples) {
+  const bytes = new Uint8Array(samples.length * 4);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < samples.length; i++) view.setFloat32(i * 4, samples[i], true);
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
+}
+
+function decodeF32Base64(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const view = new DataView(bytes.buffer);
+  const count = Math.floor(bytes.length / 4);
+  const out = new Float32Array(count);
+  for (let i = 0; i < count; i++) out[i] = view.getFloat32(i * 4, true);
+  return out;
+}
+
+function appendCapture(samples) {
+  const copy = new Float32Array(samples);
+  capture.chunks.push(copy);
+  capture.total += copy.length;
+}
+
+function dropCapture(count) {
+  let remaining = count;
+  while (remaining > 0 && capture.chunks.length > 0) {
+    const head = capture.chunks[0];
+    if (head.length <= remaining) {
+      remaining -= head.length;
+      capture.total -= head.length;
+      capture.chunks.shift();
+    } else {
+      capture.chunks[0] = head.subarray(remaining);
+      capture.total -= remaining;
+      remaining = 0;
+    }
+  }
+}
+
+function takeCapture(count) {
+  const out = new Float32Array(count);
+  let written = 0;
+  while (written < count && capture.chunks.length > 0) {
+    const head = capture.chunks[0];
+    const take = Math.min(head.length, count - written);
+    out.set(head.subarray(0, take), written);
+    written += take;
+    if (take === head.length) {
+      capture.chunks.shift();
+    } else {
+      capture.chunks[0] = head.subarray(take);
+    }
+  }
+  capture.total -= written;
+  return out;
+}
+
+async function ensureOutputContext() {
+  if (!outputCtx) {
+    try {
+      outputCtx = new AudioContext({ sampleRate: 24000 });
+    } catch (_) {
+      outputCtx = new AudioContext();
+    }
+  }
+  if (outputCtx.state === 'suspended') await outputCtx.resume();
+  return outputCtx;
+}
+
+async function playAudio(samples) {
+  if (!samples.length) return;
+  const ctx = await ensureOutputContext();
+  let data = samples;
+  if (Math.abs(ctx.sampleRate - 24000) > 1) {
+    data = resampleLinear(samples, 24000, ctx.sampleRate);
+  }
+  const buffer = ctx.createBuffer(1, data.length, ctx.sampleRate);
+  buffer.copyToChannel(data, 0);
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  const gain = ctx.createGain();
+  source.connect(gain).connect(ctx.destination);
+  const now = ctx.currentTime;
+  // Buffer a little at the start of a spoken run so per-unit generation
+  // jitter does not open gaps between consecutive audio units.
+  if (nextPlayTime < now + 0.05) nextPlayTime = now + 0.05 + 0.35;
+  const startAt = Math.max(now + 0.04, nextPlayTime);
+  source.start(startAt);
+  nextPlayTime = startAt + buffer.duration;
+  let peak = 0;
+  for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]));
+  outLevelEl.style.width = Math.min(100, Math.round(peak * 120)) + '%';
+  setTimeout(() => { outLevelEl.style.width = '0%'; }, 300);
+}
+
+async function startMic() {
+  inputStream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
+  });
+  try {
+    inputCtx = new AudioContext({ sampleRate: 16000 });
+  } catch (_) {
+    inputCtx = new AudioContext();
+  }
+  if (inputCtx.state === 'suspended') await inputCtx.resume();
+  inputSource = inputCtx.createMediaStreamSource(inputStream);
+  inputNode = inputCtx.createScriptProcessor(4096, 1, 1);
+  inputNode.onaudioprocess = (event) => {
+    if (!running) return;
+    const samples = event.inputBuffer.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]));
+    micLevelEl.style.width = Math.min(100, Math.round(peak * 150)) + '%';
+    const converted = Math.abs(inputCtx.sampleRate - 16000) > 1
+      ? resampleLinear(samples, inputCtx.sampleRate, 16000)
+      : new Float32Array(samples);
+    appendCapture(converted);
+    pump();
+  };
+  const mute = inputCtx.createGain();
+  mute.gain.value = 0;
+  inputSource.connect(inputNode).connect(mute).connect(inputCtx.destination);
+  log('microphone started at', inputCtx.sampleRate, 'Hz (sent at 16000 Hz)');
+}
+
+function pump() {
+  if (!running || !created || busy) return;
+  const unitLen = firstUnit ? FIRST_UNIT_SAMPLES : UNIT_SAMPLES;
+  if (dropOldEl.checked && capture.total > unitLen * 4) {
+    const target = unitLen * 3;
+    const stale = capture.total - target;
+    dropCapture(stale);
+    log('dropped', stale, 'stale mic samples');
+  }
+  if (capture.total < unitLen) return;
+  const unit = takeCapture(unitLen);
+  const id = `u${unitIndex++}`;
+  firstUnit = false;
+  busy = true;
+  setStatus('listening…');
+  ws.send(JSON.stringify({
+    type: 'input.append',
+    input: { input_id: id, audio_base64: encodeF32Base64(unit) },
+  }));
+}
+
+function handleEvent(event) {
+  const type = event.type;
+  if (type === 'session.queue_done') {
+    log('connected; initializing model…');
+    ws.send(JSON.stringify({
+      type: 'session.init',
+      payload: {
+        fc_duplex: true,
+        generate_audio: true,
+        system_prompt: systemInput.value,
+        tools: [],
+        max_spoken_tokens: 24,
+        language: 'en',
+      },
+    }));
+    return;
+  }
+  if (type === 'session.created') {
+    created = true;
+    sessionEl.textContent = event.session_id || '';
+    setStatus('live', 'live');
+    log('session created', event.session_id, 'generate_audio=', event.config?.generate_audio);
+    startMic().then(pump).catch((error) => {
+      log('microphone error:', error);
+      setStatus('mic denied', 'err');
+    });
+    return;
+  }
+  if (type === 'response.unit.started') {
+    busy = true;
+    setStatus('thinking…');
+    return;
+  }
+  if (type === 'response.spoken.delta') {
+    if (event.text) appendTranscript(event.unit, event.text, `decision=${event.decision} p_speak=${Number(event.p_speak ?? 0).toFixed(3)}`);
+    return;
+  }
+  if (type === 'response.tool_call.done') {
+    log('tool call', event.name, JSON.stringify(event.arguments), event.error ?? '');
+    return;
+  }
+  if (type === 'response.output.delta' && event.kind === 'audio') {
+    const samples = decodeF32Base64(event.audio);
+    log('audio unit', event.unit, samples.length, 'samples', event.sample_rate, 'Hz');
+    playAudio(samples).catch((error) => log('playback error:', error));
+    return;
+  }
+  if (type === 'response.unit.committed') {
+    busy = false;
+    const t = event.timings || {};
+    statsEl.textContent =
+      `units=${event.unit + 1}  llm=${Math.round(t.llm_ms || 0)}ms  tts=${Math.round(t.tts_ms || 0)}ms  ` +
+      `tok2wav=${Math.round(t.token2wav_ms || 0)}ms  total=${Math.round(t.total_ms || 0)}ms  ` +
+      `audio=${event.audio_samples || 0}`;
+    setStatus('live', 'live');
+    log('unit', event.unit, 'committed', `decision=${event.decision}`, `term=${event.spoken_terminator}`, `audio=${event.audio_samples || 0}`);
+    pump();
+    return;
+  }
+  if (type === 'response.non_spoken.end' || type === 'response.spoken.end' || type === 'response.think.delta' || type === 'response.think.begin' || type === 'response.think.end') {
+    if (type === 'response.non_spoken.end') log('non-spoken', event.unit, event.terminator);
+    return;
+  }
+  if (type === 'error') {
+    log('ERROR', JSON.stringify(event.error || event));
+    setStatus('error', 'err');
+    return;
+  }
+  if (type === 'session.closed') {
+    log('session closed', event.reason);
+    return;
+  }
+}
+
+async function start() {
+  if (running) return;
+  running = true;
+  firstUnit = true;
+  unitIndex = 0;
+  created = false;
+  busy = false;
+  capture.chunks = [];
+  capture.total = 0;
+  nextPlayTime = 0;
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+  setStatus('connecting…');
+  log('connecting to', urlInput.value);
+  ws = new WebSocket(urlInput.value, ['map.realtime']);
+  ws.onopen = () => log('websocket open');
+  ws.onmessage = (message) => {
+    let event;
+    try { event = JSON.parse(message.data); }
+    catch (error) { log('bad message', message.data); return; }
+    try { handleEvent(event); }
+    catch (error) { log('event handler error', error); }
+  };
+  ws.onerror = () => { log('websocket error'); setStatus('ws error', 'err'); };
+  ws.onclose = (event) => {
+    log('websocket closed', event.code, event.reason);
+    if (running) teardown();
+  };
+}
+
+function teardown() {
+  running = false;
+  created = false;
+  busy = false;
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+  if (inputNode) { try { inputNode.disconnect(); } catch (_) {} inputNode = null; }
+  if (inputSource) { try { inputSource.disconnect(); } catch (_) {} inputSource = null; }
+  if (inputStream) { for (const track of inputStream.getTracks()) track.stop(); inputStream = null; }
+  if (inputCtx) { try { inputCtx.close(); } catch (_) {} inputCtx = null; }
+  if (outputCtx) { try { outputCtx.close(); } catch (_) {} outputCtx = null; }
+  setStatus('idle');
+}
+
+function stop() {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify({ type: 'session.close' })); } catch (_) {}
+  }
+  setTimeout(teardown, 100);
+}
+
+startBtn.addEventListener('click', () => start().catch((error) => { log('start error', error); teardown(); }));
+stopBtn.addEventListener('click', stop);
+clearBtn.addEventListener('click', () => {
+  transcriptEl.textContent = '';
+  logEl.textContent = '';
+});
+</script>
+</body>
+</html>

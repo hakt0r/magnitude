@@ -1,0 +1,22 @@
+// audio_position: one thread per (column, row), the source value plus its
+// learned absolute position row's value.
+#include <seismic/element.glsl>
+
+#define TABLE_KIND ELEMENT_OF(SEISMIC_TABLE)
+
+void audio_position() {
+    const uint64_t columns = SEISMIC_DIM_H;
+    const uint64_t column = uint64_t(SEISMIC_THREAD)
+        + uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x);
+    if (column >= columns)
+        return;
+    const uint64_t row = gl_WorkGroupID.y;
+    const int32_t index = element_i32_at(
+        SEISMIC_PTR(SEISMIC_BUFFER_INDICES) + row * SEISMIC_INDICES_STRIDE_0 * 4ul);
+    const float source = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_SOURCE)
+        + (row * SEISMIC_SOURCE_STRIDE_0 + column * SEISMIC_SOURCE_STRIDE_1) * 4ul);
+    const float position = element_at(TABLE_KIND, SEISMIC_PTR(SEISMIC_BUFFER_TABLE),
+        uint64_t(index) * SEISMIC_TABLE_STRIDE_0 + column * SEISMIC_TABLE_STRIDE_1);
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + column * SEISMIC_RESULT_0_STRIDE_1, source + position);
+}

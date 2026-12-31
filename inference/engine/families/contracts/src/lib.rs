@@ -14,11 +14,18 @@ pub use magnitude_artifacts::{
 use serde::{Deserialize, Serialize};
 use std::{error, fmt};
 
+mod audio;
+mod audio_input;
+mod audio_types;
 mod decoder;
 mod draft;
 mod family;
 mod images;
 mod inputs;
+mod token2wav;
+mod token2wav_types;
+mod tts;
+mod tts_types;
 mod vision;
 pub use decoder::{
     ActivationFunction, Attention, AttentionGate, AttentionSinks, Block, BlockAttentionInput,
@@ -42,6 +49,15 @@ pub use decoder::{
     SinkhornInput, SinkhornSite, StateSpace, StaticSite, Sublayer, SublayerIndex, TokenDomain,
     UnweightedRms, ValueNorm, ValueSource, grouped_output_columns,
 };
+pub use audio::{
+    AudioActivation, AudioAttention, AudioAttentionScale, AudioBlock, AudioConv1d, AudioConvPart,
+    AudioConvSite, AudioDescription, AudioFeedForward, AudioLinear, AudioLinearSite, AudioNorm,
+    AudioNormSite, AudioPool, AudioPositions, AudioPreprocessing, AudioStem, AudioStreaming,
+    AudioTail, AudioWeight,
+};
+pub use audio_input::{audio_clip_identity, AudioContextMeta, PreparedAudioInput};
+pub use token2wav::Token2WavDescription;
+pub use tts::{TtsDescription, TtsLayer, TtsLinear};
 pub use draft::{
     Affine, AffinePart, BlockAttention, BlockConvolutions, BlockLayout, CORRECTOR_FEATURES,
     CandidateCorrector, CandidateSelector, CenteredNorm, ConfidenceHead, CorrectorLayer,
@@ -889,6 +905,12 @@ pub enum WeightScope {
     VisionPatch(u32),
     VisionBlock(u32),
     VisionMerger(u32),
+    /// Audio encoder tail weights outside its stem, blocks and projector.
+    Audio,
+    /// Audio encoder convolution stem and position table.
+    AudioStem,
+    AudioBlock(u32),
+    AudioProjector,
     /// Weights of a separate draft component outside its layers.
     Draft,
     /// A sublayer of a draft component's layers.
@@ -1137,6 +1159,9 @@ pub enum WeightKind {
     /// A projector weight (scopes `Vision`, `VisionPatch`, `VisionBlock`,
     /// `VisionMerger`).
     Vision(VisionWeight),
+    /// An audio encoder weight (scopes `Audio`, `AudioStem`, `AudioBlock`,
+    /// `AudioProjector`).
+    Audio(AudioWeight),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1499,11 +1524,23 @@ pub struct ModelDefinition {
     /// program and assessment holding a definition by value would carry
     /// for a model without it too.
     pub vision: Option<Box<VisionDescription>>,
+    /// The package's optional audio encoder component.
+    pub audio: Option<Box<AudioDescription>>,
+    /// The package's optional TTS decoder component.
+    pub tts: Option<Box<TtsDescription>>,
     /// The package's separate draft component.
     pub draft: Option<DraftDefinition>,
 }
 
 impl ModelDefinition {
+    /// The package's token2wav synthesis component, paired with its TTS
+    /// decoder when both are present.
+    pub fn token2wav(&self) -> Option<&Token2WavDescription> {
+        self.tts
+            .as_deref()
+            .and_then(|tts| tts.token2wav.as_deref())
+    }
+
     pub fn validate(&self) -> Result<(), DefinitionError> {
         if self.family.0.is_empty() {
             return Err(DefinitionError::new("model family identity is empty"));
@@ -1518,6 +1555,22 @@ impl ModelDefinition {
             if vision.output_hidden != self.decoder.hidden {
                 return Err(DefinitionError::new(
                     "image features must have the decoder's width",
+                ));
+            }
+        }
+        if let Some(audio) = &self.audio {
+            audio.validate()?;
+            if audio.output_hidden != self.decoder.hidden {
+                return Err(DefinitionError::new(
+                    "audio features must have the decoder's width",
+                ));
+            }
+        }
+        if let Some(tts) = &self.tts {
+            tts.validate()?;
+            if tts.projector_inputs() != self.decoder.hidden {
+                return Err(DefinitionError::new(
+                    "the TTS semantic projector must read the decoder's width",
                 ));
             }
         }
@@ -1748,8 +1801,175 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
+            tts: None,
             draft: None,
         }
+    }
+
+    fn audio_description(output_hidden: u64) -> Box<AudioDescription> {
+        let hidden = 4;
+        let n_mel = 2;
+        let linear = |name: &str, outputs: u64, inputs: u64, bias: bool| AudioLinear {
+            weight: weight(&format!("{name}.weight"), &[outputs, inputs]),
+            bias: bias.then(|| weight(&format!("{name}.bias"), &[outputs])),
+        };
+        let norm = |name: &str, width: u64| AudioNorm {
+            weight: weight(&format!("{name}.weight"), &[width]),
+            bias: weight(&format!("{name}.bias"), &[width]),
+            epsilon: 1e-5,
+        };
+        let block = AudioBlock {
+            pre_attn_norm: norm("blk.attn_ln", hidden),
+            attention: AudioAttention {
+                heads: 2,
+                width: 2,
+                query: linear("blk.q", hidden, hidden, true),
+                key: linear("blk.k", hidden, hidden, false),
+                value: linear("blk.v", hidden, hidden, true),
+                output: linear("blk.o", hidden, hidden, true),
+                scale: AudioAttentionScale::InverseSqrtWidth,
+                bidirectional: true,
+            },
+            pre_ffn_norm: norm("blk.mlp_ln", hidden),
+            feed_forward: AudioFeedForward {
+                up: linear("blk.up", 8, hidden, true),
+                activation: AudioActivation::GeluErf,
+                down: linear("blk.down", hidden, 8, true),
+            },
+        };
+        let preprocessing = AudioPreprocessing {
+            sample_rate: 16_000,
+            n_mel,
+            n_fft: 16,
+            hop_length: 8,
+            window: magnitude_artifacts::AudioWindow::HannPeriodic,
+            log_minimum: 1e-10,
+            log_floor_db: -10.0,
+            dynamic_range_db: 8.0,
+            normalization_offset: 4.0,
+            normalization_scale: 4.0,
+            filterbank: vec![0.0; (n_mel * 9) as usize],
+            streaming: AudioStreaming {
+                chunk_millis: 1000,
+                first_chunk_millis: 1035,
+                cnn_redundancy_millis: 20,
+                dynamic_buffer_seconds: 5,
+                sliding_window: true,
+                slide_trigger_seconds: 30,
+                slide_stride_seconds: 10,
+                guard_seconds: 1,
+            },
+        };
+        Box::new(AudioDescription {
+            activation_dtype: ActivationDType::BF16,
+            hidden,
+            output_hidden,
+            preprocessing,
+            stem: AudioStem {
+                conv1: AudioConv1d {
+                    weight: weight("conv1.weight", &[hidden, n_mel, 3]),
+                    bias: weight("conv1.bias", &[hidden]),
+                    stride: 1,
+                    padding: 1,
+                    activation: AudioActivation::GeluErf,
+                },
+                conv2: AudioConv1d {
+                    weight: weight("conv2.weight", &[hidden, hidden, 3]),
+                    bias: weight("conv2.bias", &[hidden]),
+                    stride: 2,
+                    padding: 1,
+                    activation: AudioActivation::GeluErf,
+                },
+                positions: AudioPositions {
+                    table: weight("positions", &[64, hidden]),
+                },
+            },
+            blocks: vec![block],
+            tail: AudioTail {
+                post_norm: norm("ln_post", hidden),
+                projector: vec![
+                    linear("proj1", output_hidden, hidden, true),
+                    linear("proj2", output_hidden, output_hidden, true),
+                ],
+                projector_activation: AudioActivation::Relu,
+                pool: AudioPool {
+                    kernel_size: 5,
+                    stride: 5,
+                },
+            },
+        })
+    }
+
+    #[test]
+    fn audio_component_must_match_decoder_width_and_audio_inputs_round_trip() {
+        let mut model = definition(vec![attention("a", owned("a", TokenDomain::Token))]);
+        model.audio = Some(audio_description(5));
+        assert_eq!(
+            model.validate().unwrap_err().to_string(),
+            "audio features must have the decoder's width"
+        );
+        model.audio = Some(audio_description(4));
+        model.validate().unwrap();
+
+        let mel = magnitude_artifacts::media::PreparedTensor::new(
+            "mel".into(),
+            magnitude_artifacts::media::DType::F32,
+            vec![2, 100],
+            vec![0; 2 * 100 * 4],
+        )
+        .unwrap();
+        let clip = PreparedAudioInput::new(
+            &model,
+            mel,
+            100,
+            0,
+            AudioContextMeta::new(0, 0, None).unwrap(),
+        )
+        .unwrap();
+        let tokens = vec![magnitude_artifacts::TokenId(1); 12];
+        let span = magnitude_artifacts::InputSpan {
+            start: 0,
+            end: 10,
+            identity: "audio-1".into(),
+            boundaries: magnitude_artifacts::BoundaryRule::Causal,
+            language_history: true,
+        };
+        let layout = magnitude_artifacts::InputLayout::new(12, vec![span]).unwrap();
+        let plan = TokenPlan::new(tokens, layout).unwrap();
+        let audio = std::collections::BTreeMap::from([("audio-1".to_string(), clip)]);
+        let input = PreparedModelInput::new_with_audio(
+            &model,
+            plan,
+            vec![[1; 3]; 12],
+            12,
+            (0..=12).collect(),
+            std::collections::BTreeMap::new(),
+            audio,
+        )
+        .unwrap();
+        let validated = input.validated(&model).unwrap();
+        assert_eq!(validated.audio().len(), 1);
+        assert_eq!(validated.audio()["audio-1"].valid_frames(), 100);
+
+        let wrong_mel = magnitude_artifacts::media::PreparedTensor::new(
+            "mel".into(),
+            magnitude_artifacts::media::DType::F32,
+            vec![3, 100],
+            vec![0; 3 * 100 * 4],
+        )
+        .unwrap();
+        assert_eq!(
+            PreparedAudioInput::new(
+                &model,
+                wrong_mel,
+                100,
+                0,
+                AudioContextMeta::new(0, 0, None).unwrap(),
+            )
+            .unwrap_err(),
+            InputPreparationError::AudioGeometry
+        );
     }
 
     #[test]
@@ -3344,6 +3564,8 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
+            tts: None,
             draft: None,
         };
         assert_eq!(model.decoder.active_vocabulary(), UNPADDED);

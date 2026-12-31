@@ -1,0 +1,19 @@
+// t2w_time_embed: one invocation per pair of embedding columns.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+#include "lib/core/rotary.glsl"
+
+void t2w_time_embed() {
+    const uint64_t half_index = 128ul;
+    const uint64_t i = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (i >= half_index)
+        return;
+    const float scaled = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_STATE)) * 1000.0;
+    const float freq = precise_exp(float(i) * -9.2103405 / float(half_index));
+    const float angle = scaled * freq;
+    float cosine;
+    const float sine = rotary_sincos(angle, cosine);
+    out_put(SEISMIC_RESULT_0_OUT, i * SEISMIC_RESULT_0_STRIDE_0, cosine);
+    out_put(SEISMIC_RESULT_0_OUT, (half_index + i) * SEISMIC_RESULT_0_STRIDE_0, sine);
+}

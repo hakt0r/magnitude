@@ -136,6 +136,7 @@ native vision_patch_stem for cpu from "cpu/vision_patch_stem.rs":
 #   3  quick GELU  a / (1 + exp(-1.702 a))
 #   4  ReLU²       max(a, 0)²
 #   5  SiLU        a / (1 + exp(-a))
+#   6  ReLU        max(a, 0)
 fn vision_activate[N](values: &tensor[N] f32, code: i32) -> tensor[N] f32:
     let probability = erf_values(values * 0.7071067811865476)
     let mut result = tensor[N] f32
@@ -154,6 +155,8 @@ fn vision_activate[N](values: &tensor[N] f32, code: i32) -> tensor[N] f32:
             value = positive * positive
         if code == 5:
             value = a / (1.0 + exp(-a))
+        if code == 6:
+            value = max(a, 0.0)
         result[column] = value
     return result
 

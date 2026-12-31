@@ -3060,6 +3060,7 @@ fn seal_graphs(
         &target_readout_graphs,
         programs.drafter_graphs(),
         programs.vision_graphs().map(|graphs| graphs.as_ref()),
+        programs.audio_graphs().map(|graphs| graphs.as_ref()),
         programs
             .state_graphs()
             .ok_or_else(|| internal("prepared program set has no state graphs"))?
@@ -3266,6 +3267,7 @@ fn allocate_target_resources(
                 target_readout_graphs,
                 programs.drafter_graphs(),
                 programs.vision_graphs().map(|graphs| graphs.as_ref()),
+                programs.audio_graphs().map(|graphs| graphs.as_ref()),
                 state_graphs.as_ref(),
                 ledgers,
             )
@@ -3631,6 +3633,7 @@ fn import_target(
         ReloadableComponents {
             drafter: head_enabled,
             vision: manifest.definition.vision.is_some(),
+            audio: manifest.definition.audio.is_some(),
         },
     );
     startup.recorded.record(weights);
@@ -3806,6 +3809,22 @@ fn assemble_domain(
         })
         .transpose()
         .map_err(|error| internal(error.to_string()))?;
+    let audio_loader = definition
+        .audio
+        .as_ref()
+        .map(|_| {
+            let store = ResidencyStore::for_component(
+                device.clone(),
+                programs.clone(),
+                execution_plan.clone(),
+                resource_identity.clone(),
+                &startup.ledgers,
+                pools.clone(),
+            )?;
+            ComponentLoader::audio(store, definition.clone(), package.clone())
+        })
+        .transpose()
+        .map_err(|error| internal(error.to_string()))?;
     // All mandatory startup allocations (weights, KV floor, expert bank,
     // drafter) are now claimed on `startup.ledgers`. Opportunistically pin a
     // second decode-class graph copy ONLY from true surplus beyond the elastic
@@ -3859,6 +3878,38 @@ fn assemble_domain(
         } else {
             0
         };
+        let audio_headroom = if audio_loader.is_some() {
+            let audio_upload = execution_plan.load().audio_upload_peak_bytes();
+            let audio_consts = programs
+                .audio_graphs()
+                .and_then(|ag| ag.binding_constant_bytes().ok())
+                .unwrap_or(0);
+            let audio_runtime = programs
+                .audio_graphs()
+                .and_then(|ag| ag.max_runtime_slot_demand(&device).ok())
+                .map_or(0, |demand| startup.ledgers.placed(&device, demand).0);
+            let audio_device_weights = execution_plan
+                .load()
+                .audio_weight_demand()
+                .map_or(bytes.audio_weights, |d| startup.ledgers.placed(&device, d).0);
+            let head_device_weights = execution_plan
+                .load()
+                .head_weight_demand()
+                .map_or(bytes.head_weights, |d| startup.ledgers.placed(&device, d).0);
+            let audio_need = audio_device_weights
+                .saturating_add(audio_consts)
+                .saturating_add(audio_upload.max(audio_runtime));
+            let unified = startup.ledgers.host().store() == startup.ledgers.device().store();
+            if !unified && head_enabled {
+                // Discrete GPU: drafter head parks to host RAM during audio encode.
+                audio_need.saturating_sub(head_device_weights)
+            } else {
+                audio_need
+            }
+        } else {
+            0
+        };
+        let vision_headroom = vision_headroom.saturating_add(audio_headroom);
         let head_binding_headroom = if head_enabled {
             programs
                 .drafter_graphs()
@@ -3915,6 +3966,7 @@ fn assemble_domain(
         resources,
         head_loader,
         vision_loader,
+        audio_loader,
         target,
         target_state,
         head_state,
@@ -3923,6 +3975,16 @@ fn assemble_domain(
         request_slot,
     )
     .map_err(|error| domain_refused(error, &startup.ledgers))?;
+    if manifest.definition.tts.is_some() {
+        domain
+            .attach_tts(package.clone())
+            .map_err(|error| internal(error.to_string()))?;
+    }
+    if manifest.definition.token2wav().is_some() {
+        domain
+            .attach_token2wav(package.clone())
+            .map_err(|error| internal(error.to_string()))?;
+    }
     report_load_phase("state and domain allocation", &mut phase_started);
     report_load_memory("domain allocated", &device);
     // Release any remaining pre-claimed drafter reserve into the ledger.

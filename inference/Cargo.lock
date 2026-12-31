@@ -2252,6 +2252,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "magnitude-duplex"
+version = "0.1.0"
+dependencies = [
+ "jsonschema",
+ "magnitude-generation",
+ "serde_json",
+]
+
+[[package]]
+name = "magnitude-duplex-runtime"
+version = "0.1.0"
+dependencies = [
+ "magnitude-artifacts",
+ "magnitude-chat",
+ "magnitude-duplex",
+ "magnitude-engine",
+ "magnitude-executor",
+ "magnitude-family-contracts",
+ "magnitude-scheduler",
+ "magnitude-state",
+ "seismic",
+ "thiserror",
+]
+
+[[package]]
+name = "magnitude-duplex-serve"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "futures-util",
+ "http-body-util",
+ "magnitude-duplex",
+ "magnitude-duplex-runtime",
+ "magnitude-executor",
+ "seismic-threads",
+ "seismic-threads-tokio",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tower",
+]
+
+[[package]]
 name = "magnitude-engine"
 version = "0.1.0"
 dependencies = [

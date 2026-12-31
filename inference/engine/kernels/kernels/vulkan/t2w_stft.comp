@@ -1,0 +1,35 @@
+// t2w_stft: one invocation per frame; nine real and nine imaginary bins.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+#include "lib/core/rotary.glsl"
+
+void t2w_stft() {
+    const uint64_t frame = gl_WorkGroupID.x;
+    const int s = int(SEISMIC_DIM_S);
+    const uint64_t x_base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+    for (uint64_t bin = 0ul; bin < 9ul; ++bin) {
+        float real = 0.0;
+        float imag = 0.0;
+        for (int tap = 0; tap < 16; ++tap) {
+            const int p = int(frame) * 4 + tap - 8;
+            int source = p;
+            if (p < 0)
+                source = -p;
+            if (p >= s)
+                source = 2 * s - 2 - p;
+            float window_cosine;
+            const float window_sine = rotary_sincos(0.39269908 * float(tap), window_cosine);
+            const float window = 0.5 - 0.5 * (window_cosine + window_sine * 0.0);
+            const float angle = 0.39269908 * float(bin) * float(tap);
+            float cosine;
+            const float sine = rotary_sincos(angle, cosine);
+            const float value = element_f32_at(x_base + uint64_t(source) * SEISMIC_X_STRIDE_0 * 4ul) * window;
+            real = seismic_fma_rn(value, cosine, real);
+            imag = seismic_fma_rn(-value, sine, imag);
+        }
+        out_put(SEISMIC_RESULT_0_OUT, (frame * SEISMIC_RESULT_0_STRIDE_0 + bin * SEISMIC_RESULT_0_STRIDE_1),
+            real);
+        out_put(SEISMIC_RESULT_0_OUT,
+            (frame * SEISMIC_RESULT_0_STRIDE_0 + (9ul + bin) * SEISMIC_RESULT_0_STRIDE_1), imag);
+    }
+}

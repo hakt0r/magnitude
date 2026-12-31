@@ -6,6 +6,8 @@ pub enum ArtifactComponentKind {
     Projector,
     /// A separate draft model.
     Draft,
+    /// The audio encoder component.
+    Audio,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,6 +21,7 @@ pub struct ComponentPlan {
     pub(super) target: ArtifactComponent,
     pub(super) head: Option<ArtifactComponent>,
     pub(super) vision: Option<ArtifactComponent>,
+    pub(super) audio: Option<ArtifactComponent>,
 }
 
 impl ComponentPlan {
@@ -32,6 +35,10 @@ impl ComponentPlan {
 
     pub fn vision(&self) -> Option<ArtifactComponent> {
         self.vision
+    }
+
+    pub fn audio(&self) -> Option<ArtifactComponent> {
+        self.audio
     }
 }
 

@@ -1,0 +1,40 @@
+// audio_conv1d: one thread per (output column, row), summing its C * K taps
+// in channel-then-tap order and publishing the activated F32 row value.
+#include "lib/vision/vision.glsl"
+
+#define WEIGHT_KIND ELEMENT_OF(SEISMIC_WEIGHT)
+#define BIAS_KIND ELEMENT_OF(SEISMIC_BIAS)
+
+void audio_conv1d() {
+    const uint64_t h = SEISMIC_DIM_H;
+    const uint64_t column = uint64_t(SEISMIC_THREAD)
+        + uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x);
+    if (column >= h)
+        return;
+    const uint64_t row = gl_WorkGroupID.y;
+    const int t = int(SEISMIC_DIM_T), c = int(SEISMIC_DIM_C), k = int(SEISMIC_DIM_K);
+    const uint64_t input_base = SEISMIC_PTR(SEISMIC_BUFFER_INPUT);
+    const uint64_t weight_base = SEISMIC_PTR(SEISMIC_BUFFER_WEIGHT);
+    const uint64_t positions_base = SEISMIC_PTR(SEISMIC_BUFFER_POSITIONS);
+    float sum = 0.0;
+    for (int channel = 0; channel < c; ++channel) {
+        for (int tap = 0; tap < k; ++tap) {
+            const int at = element_i32_at(positions_base
+                + (row * SEISMIC_POSITIONS_STRIDE_0 + uint64_t(tap) * SEISMIC_POSITIONS_STRIDE_1) * 4ul);
+            if (at >= 0 && at < t) {
+                const float x = element_f32_at(input_base
+                    + (uint64_t(at) * SEISMIC_INPUT_STRIDE_0 + uint64_t(channel) * SEISMIC_INPUT_STRIDE_1) * 4ul);
+                const float w = element_at(WEIGHT_KIND, weight_base,
+                    column * SEISMIC_WEIGHT_STRIDE_0 + uint64_t(channel) * SEISMIC_WEIGHT_STRIDE_1
+                        + uint64_t(tap) * SEISMIC_WEIGHT_STRIDE_2);
+                sum = fma(x, w, sum);
+            }
+        }
+    }
+    const uint64_t bias_base = SEISMIC_PTR(SEISMIC_BUFFER_BIAS);
+    sum += element_at(BIAS_KIND, bias_base, column * SEISMIC_BIAS_STRIDE_0);
+    const int activation = int(SEISMIC_PARAM_ACTIVATION);
+    if (activation != 0)
+        sum = vision_activate(activation, sum);
+    out_put(SEISMIC_RESULT_0_OUT, row * SEISMIC_RESULT_0_STRIDE_0 + column * SEISMIC_RESULT_0_STRIDE_1, sum);
+}

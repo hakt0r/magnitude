@@ -1,0 +1,899 @@
+# MiniCPM-o token2wav operators: activation, convolution, normalization and
+# attention entries used by the Conformer encoder, the flow-matching DiT and
+# the causal HiFT vocoder. Every tensor is F32 and time-major `[time, channel]`
+# unless noted; weights are in their GGUF `[outputs, inputs, kernel]` /
+# `[outputs, inputs]` order.
+
+# Pointwise activation by code, each value `a` of `x`:
+#   0  scale       a * alpha
+#   1  leaky relu  a if a > 0 else a * alpha
+#   2  elu         a if a > 0 else exp(a) - 1
+#   3  mish        a * tanh(softplus(a))
+#   4  silu        a / (1 + exp(-a))
+#   5  exp         exp(a)
+#   6  sin         sin(a)
+#   7  cos         cos(a)
+#   8  abs         abs(a)
+#   9  clamp       min(max(a, -alpha), alpha)
+#   10 tanh        2 / (1 + exp(-2a)) - 1
+fn t2w_unary[M, N](x: &tensor[M, N] f32, code: i32, alpha: f32) -> tensor[M, N] f32:
+    let mut result = tensor[M, N] f32
+    parallel for row in 0..M:
+        parallel for col in 0..N:
+            let a = x[row, col]
+            let mut value = a
+            if code == 0:
+                value = a * alpha
+            if code == 1:
+                value = a
+                if a <= 0.0:
+                    value = a * alpha
+            if code == 2:
+                value = a
+                if a <= 0.0:
+                    value = exp(a) - 1.0
+            if code == 3:
+                let mut softplus = a
+                if a <= 20.0:
+                    softplus = log(1.0 + exp(a))
+                value = a * (2.0 / (1.0 + exp(-2.0 * softplus)) - 1.0)
+            if code == 4:
+                value = a / (1.0 + exp(-a))
+            if code == 5:
+                value = exp(a)
+            if code == 6:
+                value = sin(a)
+            if code == 7:
+                value = cos(a)
+            if code == 8:
+                value = abs(a)
+            if code == 9:
+                value = min(max(a, -alpha), alpha)
+            if code == 10:
+                value = 2.0 / (1.0 + exp(-2.0 * a)) - 1.0
+            result[row, col] = value
+    return result
+
+native t2w_unary for vulkan from "vulkan/t2w_unary.comp":
+    static (M, N)
+    launch t2w_unary:
+        threadgroups (ceil_div(N, 256), M, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_unary for cpu from "cpu/t2w_unary.rs":
+    static (M, N)
+    launch t2w_unary:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Snake activation `x + sin(x * alpha)^2 / (alpha + 1e-9)` per channel.
+fn t2w_snake[T, C](x: &tensor[T, C] f32, alpha: &tensor[C] f32) -> tensor[T, C] f32:
+    let mut result = tensor[T, C] f32
+    parallel for row in 0..T:
+        parallel for col in 0..C:
+            let a = alpha[col]
+            let s = sin(x[row, col] * a)
+            result[row, col] = x[row, col] + s * s / (a + 0.000000001)
+    return result
+
+native t2w_snake for vulkan from "vulkan/t2w_snake.comp":
+    static (T, C)
+    launch t2w_snake:
+        threadgroups (ceil_div(C, 256), T, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_snake for cpu from "cpu/t2w_snake.rs":
+    static (T, C)
+    launch t2w_snake:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Linear combination `alpha * x + beta * y`.
+fn t2w_axpy[M, N](x: &tensor[M, N] f32, y: &tensor[M, N] f32, alpha: f32,
+    beta: f32) -> tensor[M, N] f32:
+    let mut result = tensor[M, N] f32
+    parallel for row in 0..M:
+        parallel for col in 0..N:
+            result[row, col] = alpha * x[row, col] + beta * y[row, col]
+    return result
+
+native t2w_axpy for vulkan from "vulkan/t2w_axpy.comp":
+    static (M, N)
+    launch t2w_axpy:
+        threadgroups (ceil_div(N, 256), M, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_axpy for cpu from "cpu/t2w_axpy.rs":
+    static (M, N)
+    launch t2w_axpy:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Nearest-neighbour repeat along time by `F`: output row `r` is input row
+# `r / F`, with `M = T * F`.
+fn t2w_upsample_nearest[T, C, M](x: &tensor[T, C] f32,
+    span: &tensor[M] f32, factor: i32) -> tensor[M, C] f32:
+    let mut result = tensor[M, C] f32
+    let f = max(factor, 1)
+    parallel for row in 0..M:
+        parallel for col in 0..C:
+            let raw = min(max(i32(row) / f, 0), i32(T) - 1)
+            result[row, col] = x[raw, col]
+    return result
+
+native t2w_upsample_nearest for vulkan from "vulkan/t2w_upsample_nearest.comp":
+    static (T, C, M)
+    launch t2w_upsample_nearest:
+        threadgroups (ceil_div(C, 256), M, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_upsample_nearest for cpu from "cpu/t2w_upsample_nearest.rs":
+    static (T, C, M)
+    launch t2w_upsample_nearest:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Reflection pad one frame on the left: output row 0 is input row 1, output
+# row `r + 1` is input row `r`, with `M = T + 1`.
+fn t2w_reflection_prefix[T, C](x: &tensor[T, C] f32) -> tensor[T + 1, C] f32
+    where T >= 2:
+    let mut result = tensor[T + 1, C] f32
+    parallel for row in 0..T + 1:
+        parallel for col in 0..C:
+            let mut source = row - 1
+            if row == 0:
+                source = 1
+            result[row, col] = x[min(max(source, 0), T - 1), col]
+    return result
+
+native t2w_reflection_prefix for vulkan from "vulkan/t2w_reflection_prefix.comp":
+    static (T, C)
+    launch t2w_reflection_prefix:
+        threadgroups (ceil_div(C, 256), T + 1, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_reflection_prefix for cpu from "cpu/t2w_reflection_prefix.rs":
+    static (T, C)
+    launch t2w_reflection_prefix:
+        threadgroups (T + 1, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Per-channel modulation `x * (1 + scale) + shift`.
+fn t2w_modulate[T, C](x: &tensor[T, C] f32, shift: &tensor[C] f32,
+    scale: &tensor[C] f32) -> tensor[T, C] f32:
+    let mut result = tensor[T, C] f32
+    parallel for row in 0..T:
+        parallel for col in 0..C:
+            result[row, col] = x[row, col] * (1.0 + scale[col]) + shift[col]
+    return result
+
+native t2w_modulate for vulkan from "vulkan/t2w_modulate.comp":
+    static (T, C)
+    launch t2w_modulate:
+        threadgroups (ceil_div(C, 256), T, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_modulate for cpu from "cpu/t2w_modulate.rs":
+    static (T, C)
+    launch t2w_modulate:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Gated residual add `base + gate * delta` per channel.
+fn t2w_gated_add[T, C](base: &tensor[T, C] f32, delta: &tensor[T, C] f32,
+    gate: &tensor[C] f32) -> tensor[T, C] f32:
+    let mut result = tensor[T, C] f32
+    parallel for row in 0..T:
+        parallel for col in 0..C:
+            result[row, col] = base[row, col] + gate[col] * delta[row, col]
+    return result
+
+native t2w_gated_add for vulkan from "vulkan/t2w_gated_add.comp":
+    static (T, C)
+    launch t2w_gated_add:
+        threadgroups (ceil_div(C, 256), T, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_gated_add for cpu from "cpu/t2w_gated_add.rs":
+    static (T, C)
+    launch t2w_gated_add:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Row L2 normalization with denominator floor `epsilon`.
+fn t2w_l2_normalize[M, D](x: &tensor[M, D] f32, epsilon: f32) -> tensor[M, D] f32:
+    let mut result = tensor[M, D] f32
+    parallel for row in 0..M:
+        let mut squares = f32(0.0)
+        for col in 0..D:
+            squares = fma(x[row, col], x[row, col], squares)
+        let inverse = 1.0 / max(sqrt(squares), epsilon)
+        for col in 0..D:
+            result[row, col] = x[row, col] * inverse
+    return result
+
+native t2w_l2_normalize for vulkan from "vulkan/t2w_l2_normalize.comp":
+    static (M, D)
+    launch t2w_l2_normalize:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+native t2w_l2_normalize for cpu from "cpu/t2w_l2_normalize.rs":
+    static (M, D)
+    launch t2w_l2_normalize:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Dense 1-D convolution with explicit left/right context tensors:
+# `result[q, o]` is the bias plus the sum over channels and taps of
+# `padded[q * S + k * D, c] * weight[o, c, k]`, with `padded = left ++ x ++ right`.
+fn t2w_conv[T, C, O, K, PL, PR, M](x: &tensor[T, C] f32,
+    weight: &tensor[O, C, K] f32, bias: &tensor[O] f32,
+    left: &tensor[PL, C] f32, right: &tensor[PR, C] f32,
+    span: &tensor[M] f32, dilation: i32, stride: i32) -> tensor[M, O] f32
+    where PL >= 0 and PR >= 0:
+    let mut result = tensor[M, O] f32
+    let step = max(stride, 1)
+    let spread = max(dilation, 1)
+    parallel for row in 0..M:
+        parallel for output in 0..O:
+            let mut sum = bias[output]
+            for channel in 0..C:
+                for tap in 0..K:
+                    let at = i32(row) * step + i32(tap) * spread
+                    if PL > 0 and at >= 0 and at < i32(PL):
+                        sum = fma(left[at, channel], weight[output, channel, tap], sum)
+                    if at >= i32(PL) and at < i32(PL + T):
+                        let index = at - i32(PL)
+                        sum = fma(x[index, channel], weight[output, channel, tap], sum)
+                    if PR > 0 and at >= i32(PL + T) and at < i32(PL + T + PR):
+                        let index = at - i32(PL + T)
+                        sum = fma(right[index, channel], weight[output, channel, tap], sum)
+            result[row, output] = sum
+    return result
+
+native t2w_conv for vulkan from "vulkan/t2w_conv.comp":
+    static (T, C, O, K, PL, PR, M)
+    launch t2w_conv:
+        threadgroups (ceil_div(O, 64), ceil_div(M, 64), 1)
+        threads_per_threadgroup (256, 1, 1)
+        shared_bytes (8256)
+
+native t2w_conv for cpu from "cpu/t2w_conv.rs":
+    static (T, C, O, K, PL, PR, M)
+    launch t2w_conv:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Left-causal convolution over a ping-pong cache: the cache tensor is
+# `[NB, NS, NL, parity, P, C]`, the selected entry `[branch, step, layer,
+# geometry[0], ...]` holds the `P = (K - 1) * D` input frames before `x`.
+fn t2w_conv_cached[T, C, O, K, P, NB, NS, NL](x: &tensor[T, C] f32,
+    weight: &tensor[O, C, K] f32, bias: &tensor[O] f32,
+    cache: &tensor[NB, NS, NL, 2, P, C] f32, geometry: &tensor[16] i32,
+    layer: i32, dilation: i32) -> tensor[T, O] f32:
+    let mut result = tensor[T, O] f32
+    let parity = min(max(geometry[0], 0), 1)
+    let step = min(max(geometry[1], 0), NS - 1)
+    let branch = min(max(geometry[12], 0), NB - 1)
+    let layer_index = min(max(layer, 0), NL - 1)
+    let spread = max(dilation, 1)
+    parallel for row in 0..T:
+        parallel for output in 0..O:
+            let mut sum = bias[output]
+            for channel in 0..C:
+                for tap in 0..K:
+                    let at = i32(row) + i32(tap) * spread
+                    let mut value = f32(0.0)
+                    if at >= 0 and at < i32(P):
+                        let index = min(max(at, 0), i32(P) - 1)
+                        value = cache[branch, step, layer_index, parity, index, channel]
+                    if at >= i32(P):
+                        let index = min(max(at - i32(P), 0), i32(T) - 1)
+                        value = x[index, channel]
+                    sum = fma(value, weight[output, channel, tap], sum)
+            result[row, output] = sum
+    return result
+
+# Vulkan: 16 x 32 output tiles of 128 invocations (2 x 2 outputs each),
+# staging the gathered input rows and the weight in F32 shared memory; each
+# output is the portable body's channel-then-tap FMA chain.
+native t2w_conv_cached for vulkan from "vulkan/t2w_conv_cached.comp":
+    static (T, C, O, K, P, NB, NS, NL)
+    launch t2w_conv_cached:
+        threadgroups (ceil_div(O, 32), ceil_div(T, 16), 1)
+        threads_per_threadgroup (128, 1, 1)
+        shared_bytes (3136)
+
+native t2w_conv_cached for cpu from "cpu/t2w_conv_cached.rs":
+    static (T, C, O, K, P, NB, NS, NL)
+    launch t2w_conv_cached:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Publish the last P rows of the valid prefix (`geometry[valid_slot]` rows) of
+# `x` into the other parity of the cached convolution state.
+fn t2w_cache_write[T, C, P, NB, NS, NL](x: &tensor[T, C] f32,
+    cache: &mut tensor[NB, NS, NL, 2, P, C] f32, geometry: &tensor[16] i32,
+    valid_slot: i32, layer: i32) where P >= 1:
+    let parity = geometry[0]
+    let step = geometry[1]
+    let branch = geometry[12]
+    let valid = geometry[valid_slot]
+    let target = 1 - parity
+    parallel for p in 0..P:
+        parallel for col in 0..C:
+            let source = valid - P + p
+            let mut value = f32(0.0)
+            if source >= 0 and source < T:
+                value = x[source, col]
+            cache[branch, step, layer, target, p, col] = value
+
+native t2w_cache_write for vulkan from "vulkan/t2w_cache_write.comp":
+    static (T, C, P, NB, NS, NL)
+    launch t2w_cache_write:
+        threadgroups (ceil_div(C, 256), P, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_cache_write for cpu from "cpu/t2w_cache_write.rs":
+    static (T, C, P, NB, NS, NL)
+    launch t2w_cache_write:
+        threadgroups (P, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Relative position encoding for the Conformer: the centred `2 * S - 1`
+# sinusoidal rows of ESPnet `EspnetRelPositionalEncoding` at `S` positions.
+fn t2w_position[S, D](anchor: &tensor[S, D] f32) -> tensor[2 * S - 1, D] f32
+    where S >= 1 and S <= 5000 and D % 2 == 0:
+    let mut result = tensor[2 * S - 1, D] f32
+    let start = 5000 - S
+    let factor = -0.017988946
+    parallel for row in 0..2 * S - 1:
+        let global = start + row
+        let mut signed = -f32(global - 4999)
+        if global < 5000:
+            signed = f32(4999 - global)
+        parallel for col in 0..D:
+            let angle = signed * exp(f32(col - col % 2) * factor)
+            let mut value = sin(angle)
+            if col % 2 == 1:
+                value = cos(angle)
+            result[row, col] = value
+    return result
+
+native t2w_position for vulkan from "vulkan/t2w_position.comp":
+    static (S, D)
+    launch t2w_position:
+        threadgroups (ceil_div(D / 2, 256), 2 * S - 1, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_position for cpu from "cpu/t2w_position.rs":
+    static (S, D)
+    launch t2w_position:
+        threadgroups (2 * S - 1, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Sinusoidal timestep embedding: `state[0]` is the Euler time, output is
+# `[cos(t * 1000 * freq), sin(t * 1000 * freq)]` for `freq = 10000^(-i / (D / 2))`.
+fn t2w_time_embed(state: &tensor[2] f32) -> tensor[256] f32:
+    let mut result = tensor[256] f32
+    let scaled = state[0] * 1000.0
+    parallel for i in 0..256:
+        let mut pair = i
+        if i >= 128:
+            pair = i - 128
+        let freq = exp(f32(pair) * -9.2103405 / 128.0)
+        let angle = scaled * freq
+        let mut value = cos(angle)
+        if i >= 128:
+            value = sin(angle)
+        result[i] = value
+    return result
+
+native t2w_time_embed for vulkan from "vulkan/t2w_time_embed.comp":
+    launch t2w_time_embed:
+        threadgroups (1, 1, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_time_embed for cpu from "cpu/t2w_time_embed.rs":
+    launch t2w_time_embed:
+        threadgroups (1, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# One CFG Euler step: `x + state[1] * ((1 + cfg) * first - cfg * second)`.
+fn t2w_euler_update[T, C](x: &tensor[T, C] f32, first: &tensor[T, C] f32,
+    second: &tensor[T, C] f32, state: &tensor[2] f32, cfg: f32) -> tensor[T, C] f32:
+    let mut result = tensor[T, C] f32
+    let dt = state[1]
+    parallel for row in 0..T:
+        parallel for col in 0..C:
+            let delta = (1.0 + cfg) * first[row, col] - cfg * second[row, col]
+            result[row, col] = fma(dt, delta, x[row, col])
+    return result
+
+native t2w_euler_update for vulkan from "vulkan/t2w_euler_update.comp":
+    static (T, C)
+    launch t2w_euler_update:
+        threadgroups (ceil_div(C, 256), T, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_euler_update for cpu from "cpu/t2w_euler_update.rs":
+    static (T, C)
+    launch t2w_euler_update:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Harmonic oscillator phase: `f0` frames of the NSF source, returning the
+# per-frame sine value of the nine harmonics and the next fractional phase.
+# `phase[k, 0]` is the harmonic's fractional cycle offset; the second column
+# is reserved for compensated phase state.
+fn t2w_phase[T](f0: &tensor[T] f32, phase: &tensor[9, 2] f32)
+    -> (tensor[T, 9] f32, tensor[9, 2] f32):
+    let mut sine = tensor[T, 9] f32
+    let mut next = tensor[9, 2] f32
+    parallel for k in 0..9:
+        let harmonic = f32(k + 1)
+        let start = phase[k, 0]
+        let mut running = f32(0.0)
+        let mut last = start
+        for frame in 0..T:
+            let raw = (f0[frame] * harmonic) / 24000.0
+            let inc = raw - f32(i32(raw))
+            running = running + inc
+            let cycles = running * 480.0 + start
+            let frac = cycles - f32(i32(cycles))
+            sine[frame, k] = sin(frac * 6.2831855)
+            last = cycles
+        let final = last - f32(i32(last))
+        next[k, 0] = final
+        next[k, 1] = 0.0
+    return (sine, next)
+
+native t2w_phase for vulkan from "vulkan/t2w_phase.comp":
+    static (T)
+    launch t2w_phase:
+        threadgroups (9, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+native t2w_phase for cpu from "cpu/t2w_phase.rs":
+    static (T)
+    launch t2w_phase:
+        threadgroups (9, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# NSF harmonic source mix: each of the `M = 480 * T` samples combines the
+# frame's nine sine values, the deterministic noise row and the source
+# linear/tanh, gated by the frame's voiced flag (`f0 > 10`).
+fn t2w_source_mix[T, M](f0: &tensor[T] f32, sine: &tensor[T, 9] f32,
+    noise: &tensor[M, 9] f32, weight: &tensor[1, 9] f32, bias: &tensor[1] f32)
+    -> tensor[M] f32 where M == T * 480 and T >= 1:
+    let mut result = tensor[M] f32
+    parallel for sample in 0..M:
+        let frame = sample / 480
+        let mut voiced = f32(0.0)
+        if f0[frame] > 10.0:
+            voiced = 1.0
+        let noise_amp = voiced * 0.003 + (1.0 - voiced) * 0.1 / 3.0
+        let mut sum = bias[0]
+        for k in 0..9:
+            let wave = sine[frame, k] * 0.1 * voiced + noise_amp * noise[sample, k]
+            sum = fma(wave, weight[0, k], sum)
+        result[sample] = 2.0 / (1.0 + exp(-2.0 * sum)) - 1.0
+    return result
+
+native t2w_source_mix for vulkan from "vulkan/t2w_source_mix.comp":
+    static (T, M)
+    launch t2w_source_mix:
+        threadgroups (ceil_div(M, 256), 1, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_source_mix for cpu from "cpu/t2w_source_mix.rs":
+    static (T, M)
+    launch t2w_source_mix:
+        threadgroups (M, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Source STFT at n_fft 16, hop 4, centred reflection padding: output row
+# `frame` holds the nine real bins followed by the nine imaginary bins, with
+# `F = S / 4 + 1`.
+fn t2w_stft[S](x: &tensor[S] f32) -> tensor[S / 4 + 1, 18] f32
+    where S % 4 == 0 and S >= 16:
+    let mut result = tensor[S / 4 + 1, 18] f32
+    parallel for frame in 0..S / 4 + 1:
+        for bin in 0..9:
+            let mut real = f32(0.0)
+            let mut imag = f32(0.0)
+            for tap in 0..16:
+                let p = frame * 4 + tap - 8
+                let mut source = p
+                if p < 0:
+                    source = 0 - p
+                if p >= S:
+                    source = 2 * S - 2 - p
+                let window = 0.5 - 0.5 * cos(0.39269908 * f32(tap))
+                let angle = 0.39269908 * f32(bin * tap)
+                let value = x[source] * window
+                real = fma(value, cos(angle), real)
+                imag = fma(-value, sin(angle), imag)
+            result[frame, bin] = real
+            result[frame, 9 + bin] = imag
+    return result
+
+native t2w_stft for vulkan from "vulkan/t2w_stft.comp":
+    static (S)
+    launch t2w_stft:
+        threadgroups (S / 4 + 1, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+native t2w_stft for cpu from "cpu/t2w_stft.rs":
+    static (S)
+    launch t2w_stft:
+        threadgroups (S / 4 + 1, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Causal HiFT post-network output: `post` holds `F` frames of nine log
+# magnitudes and nine raw phase channels; the inverse STFT (n_fft 16, hop 4,
+# centred) yields `M = 4 * (F - 1)` samples, clamped to +/-0.99.
+fn t2w_post_istft[F](post: &tensor[F, 18] f32, geometry: &tensor[16] i32,
+    valid_slot: i32) -> tensor[4 * (F - 1)] f32
+    where F >= 2:
+    let mut result = tensor[4 * (F - 1)] f32
+    let frames = min(max(geometry[valid_slot], 2), i32(F))
+    let samples = 4 * (frames - 1)
+    parallel for q in 0..4 * (F - 1):
+        let mut value = 0.0
+        if i32(q) < samples:
+            let b = i32(q) + i32(8)
+            let mut first = i32(0)
+            if b >= 15:
+                first = i32(b - 12) / i32(4)
+            let last = min(i32(b) / i32(4), frames - 1)
+            let mut acc = f32(0.0)
+            let mut envelope = f32(0.0)
+            for offset in 0..4:
+                let frame = first + i32(offset)
+                if frame <= last and frame < frames:
+                    let n = b - i32(4) * frame
+                    let window = 0.5 - 0.5 * cos(0.39269908 * f32(n))
+                    let mut sum = f32(0.0)
+                    for bin in 0..9:
+                        let magnitude = min(exp(post[frame, bin]), 100.0)
+                        let phase = sin(post[frame, 9 + bin])
+                        let real = magnitude * cos(phase)
+                        let imag = magnitude * sin(phase)
+                        let angle = 0.39269908 * f32(i32(bin) * n)
+                        if bin == 0:
+                            sum = sum + real
+                        if bin == 8:
+                            let sign = 1.0 - 2.0 * f32(n % 2)
+                            sum = sum + real * sign
+                        if bin >= 1 and bin < 8:
+                            sum = sum + 2.0 * (real * cos(angle) - imag * sin(angle))
+                    acc = fma(sum * 0.0625, window, acc)
+                    envelope = fma(window, window, envelope)
+            let mut raw = acc
+            if envelope > 0.00000001:
+                raw = acc / envelope
+            value = min(max(raw, -0.99), 0.99)
+        result[q] = value
+    return result
+
+native t2w_post_istft for vulkan from "vulkan/t2w_post_istft.comp":
+    static (F)
+    launch t2w_post_istft:
+        threadgroups (ceil_div(4 * (F - 1), 256), 1, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_post_istft for cpu from "cpu/t2w_post_istft.rs":
+    static (F)
+    launch t2w_post_istft:
+        threadgroups (4 * (F - 1), 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Conformer relative-position self-attention for the new frames of one chunk.
+# `prompt` holds the fixed prompt cache `[layer, head, frame, key|value]`,
+# `tail` is the ring of the last cached frames, `pos` is the fixed-size
+# relative position projection for the group's maximum extent. The kernel
+# appends each valid new key/value into the tail ring and attends over the
+# prompt, the existing tail, and the new frames.
+fn t2w_conformer_attention[T, H, D, NP, TP, CAP, PP](q: &tensor[T, H, D] f32,
+    k: &tensor[T, H, D] f32, v: &tensor[T, H, D] f32,
+    prompt: &tensor[NP, H, TP, 2 * D] f32,
+    tail: &mut tensor[NP, H, CAP, 2 * D] f32,
+    pos: &tensor[PP, H, D] f32, bias_u: &tensor[H, D] f32,
+    bias_v: &tensor[H, D] f32, geometry: &tensor[16] i32, layer: i32,
+    use_mel: i32, prompt_valid: i32) -> tensor[T, H, D] f32
+    where CAP >= 2 and PP >= 1 and NP >= 1 and T >= 1 and H >= 1 and D >= 1 and TP >= 1:
+    let mut result = tensor[T, H, D] f32
+    let layer_index = min(max(layer, 0), NP - 1)
+    let mut tail_start = geometry[2]
+    let mut tail_count = geometry[3]
+    let mut valid = geometry[9]
+    if use_mel != 0:
+        tail_start = geometry[4]
+        tail_count = geometry[5]
+        valid = geometry[10]
+    let count_tail = min(max(tail_count, 0), CAP)
+    let vvalid = min(max(valid, 0), T)
+    let ring_start = min(max(tail_start, 0), CAP - 1)
+    let pv = min(max(prompt_valid, 0), TP)
+    let ktot = min(pv + count_tail + vvalid, 456)
+    let smax = (PP + 1) / 2
+    for head in 0..H:
+        for i in 0..T:
+            let mut acc = tensor[D] f32
+            for d in 0..D:
+                acc[d] = 0.0
+                result[i, head, d] = 0.0
+            if i < vvalid:
+                let write_at = min(max((ring_start + count_tail + i) % CAP, 0), CAP - 1)
+                for d in 0..D:
+                    tail[layer_index, head, write_at, d] = k[i, head, d]
+                    tail[layer_index, head, write_at, D + d] = v[i, head, d]
+                let mut maximum = -inf
+                for j in 0..456:
+                  if j < ktot:
+                    let raw = min(max(vvalid - 1 - i + (smax - ktot) + j, 0), PP - 1)
+                    let mut ac = f32(0.0)
+                    let mut bc = f32(0.0)
+                    for d in 0..D:
+                        let qd = q[i, head, d]
+                        bc = fma(qd + bias_v[head, d], pos[raw, head, d], bc)
+                        let mut kv = f32(0.0)
+                        if j < pv and j < TP:
+                            kv = prompt[layer_index, head, j, d]
+                        if j >= pv and j < pv + count_tail:
+                            let ti = min(max((ring_start + j - pv) % CAP, 0), CAP - 1)
+                            kv = tail[layer_index, head, ti, d]
+                        if j >= pv + count_tail:
+                            let ni = min(max(j - pv - count_tail, 0), T - 1)
+                            kv = k[ni, head, d]
+                        ac = fma(qd + bias_u[head, d], kv, ac)
+                    let score = (ac + bc) * 0.125
+                    if score > maximum:
+                        maximum = score
+                let mut total = f32(0.0)
+                for j in 0..456:
+                  if j < ktot:
+                    let raw = min(max(vvalid - 1 - i + (smax - ktot) + j, 0), PP - 1)
+                    let mut ac = f32(0.0)
+                    let mut bc = f32(0.0)
+                    for d in 0..D:
+                        let qd = q[i, head, d]
+                        bc = fma(qd + bias_v[head, d], pos[raw, head, d], bc)
+                        let mut kv = f32(0.0)
+                        if j < pv and j < TP:
+                            kv = prompt[layer_index, head, j, d]
+                        if j >= pv and j < pv + count_tail:
+                            let ti = min(max((ring_start + j - pv) % CAP, 0), CAP - 1)
+                            kv = tail[layer_index, head, ti, d]
+                        if j >= pv + count_tail:
+                            let ni = min(max(j - pv - count_tail, 0), T - 1)
+                            kv = k[ni, head, d]
+                        ac = fma(qd + bias_u[head, d], kv, ac)
+                    let weight = exp((ac + bc) * 0.125 - maximum)
+                    total = total + weight
+                    for d in 0..D:
+                        let mut vv = f32(0.0)
+                        if j < pv and j < TP:
+                            vv = prompt[layer_index, head, j, D + d]
+                        if j >= pv and j < pv + count_tail:
+                            let ti = min(max((ring_start + j - pv) % CAP, 0), CAP - 1)
+                            vv = tail[layer_index, head, ti, D + d]
+                        if j >= pv + count_tail:
+                            let ni = min(max(j - pv - count_tail, 0), T - 1)
+                            vv = v[ni, head, d]
+                        acc[d] = fma(weight, vv, acc[d])
+                for d in 0..D:
+                    result[i, head, d] = acc[d] / total
+    return result
+
+native t2w_conformer_attention for vulkan from "vulkan/t2w_conformer_attention.comp":
+    static (T, H, D, NP, TP, CAP, PP)
+    launch t2w_conformer_attention:
+        threadgroups (H, T, 1)
+        threads_per_threadgroup (64, 1, 1)
+        shared_bytes ((2 * D + 976) * 4)
+
+native t2w_conformer_attention for cpu from "cpu/t2w_conformer_attention.rs":
+    static (T, H, D, NP, TP, CAP, PP)
+    launch t2w_conformer_attention:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# DiT chunk attention over the prompt cache, the prepended ring of recent
+# generated frames and the current chunk's keys. The ring tensor is
+# `[branch, slot, capacity, key|value]`, with slot `(step * 16 + layer) * 8 + head`.
+fn t2w_dit_attention[T, H, D, B2, SLOTS, TP, CAP](q: &tensor[T, H, D] f32,
+    k: &tensor[T, H, D] f32, v: &tensor[T, H, D] f32,
+    prompt: &tensor[B2, SLOTS, TP, 2 * D] f32,
+    ring: &mut tensor[B2, SLOTS, CAP, 2 * D] f32,
+    geometry: &tensor[16] i32, layer: i32) -> tensor[T, H, D] f32
+    where TP >= 202 and CAP >= 2 and T >= 1 and H >= 1 and D >= 1 and B2 >= 1 and SLOTS >= 1:
+    let mut result = tensor[T, H, D] f32
+    let layer_index = min(max(layer, 0), 15)
+    let branch = min(max(geometry[12], 0), B2 - 1)
+    let step = min(max(geometry[1], 0), 4)
+    let ring_start = min(max(geometry[6], 0), CAP - 1)
+    let gprev = min(max(geometry[7], 0), 302)
+    let n_before = min(max(geometry[8], 0), 100000)
+    let valid = min(max(geometry[10], 0), T)
+    let mut all_prompt = 0
+    let mut prefix = 0
+    let mut prompt_tail = 0
+    if n_before <= 100:
+        all_prompt = 302
+    if n_before > 100:
+        prefix = min(max(302 - n_before, 0), 302)
+        prompt_tail = 100
+    let prompt_count = all_prompt + prefix + prompt_tail
+    let total = min(valid + gprev + prompt_count, 456)
+    for head in 0..H:
+        for i in 0..T:
+            let mut acc = tensor[D] f32
+            for d in 0..D:
+                acc[d] = 0.0
+                result[i, head, d] = 0.0
+            let slot = min(max((step * 16 + layer_index) * 8 + head, 0), SLOTS - 1)
+            if i < valid:
+                let write_at = min(max((ring_start + gprev + i) % CAP, 0), CAP - 1)
+                for d in 0..D:
+                    ring[branch, slot, write_at, d] = k[i, head, d]
+                    ring[branch, slot, write_at, D + d] = v[i, head, d]
+                let mut maximum = -inf
+                for j in 0..456:
+                  if j < total:
+                    let mut score = f32(0.0)
+                    for d in 0..D:
+                        let mut kv = f32(0.0)
+                        if j < valid and j < T:
+                            kv = k[j, head, d]
+                        if j >= valid and j < valid + gprev:
+                            let rp = min(max((ring_start + j - valid) % CAP, 0), CAP - 1)
+                            kv = ring[branch, slot, rp, d]
+                        if j >= valid + gprev:
+                            let pk = j - valid - gprev
+                            let mut frame = 0
+                            if n_before <= 100:
+                                frame = min(max(pk, 0), TP - 1)
+                            if n_before > 100:
+                                if pk < prefix:
+                                    frame = min(max(pk, 0), TP - 1)
+                                if pk >= prefix:
+                                    frame = min(max(202 + pk - prefix, 0), TP - 1)
+                            kv = prompt[branch, slot, frame, d]
+                        score = fma(q[i, head, d], kv, score)
+                    score = score * 0.125
+                    if score > maximum:
+                        maximum = score
+                let mut running = f32(0.0)
+                for j in 0..456:
+                  if j < total:
+                    let mut score = f32(0.0)
+                    for d in 0..D:
+                        let mut kv = f32(0.0)
+                        if j < valid and j < T:
+                            kv = k[j, head, d]
+                        if j >= valid and j < valid + gprev:
+                            let rp = min(max((ring_start + j - valid) % CAP, 0), CAP - 1)
+                            kv = ring[branch, slot, rp, d]
+                        if j >= valid + gprev:
+                            let pk = j - valid - gprev
+                            let mut frame = 0
+                            if n_before <= 100:
+                                frame = min(max(pk, 0), TP - 1)
+                            if n_before > 100:
+                                if pk < prefix:
+                                    frame = min(max(pk, 0), TP - 1)
+                                if pk >= prefix:
+                                    frame = min(max(202 + pk - prefix, 0), TP - 1)
+                            kv = prompt[branch, slot, frame, d]
+                        score = fma(q[i, head, d], kv, score)
+                    let weight = exp(score * 0.125 - maximum)
+                    running = running + weight
+                    for d in 0..D:
+                        let mut vv = f32(0.0)
+                        if j < valid and j < T:
+                            vv = v[j, head, d]
+                        if j >= valid and j < valid + gprev:
+                            let rp = min(max((ring_start + j - valid) % CAP, 0), CAP - 1)
+                            vv = ring[branch, slot, rp, D + d]
+                        if j >= valid + gprev:
+                            let pk = j - valid - gprev
+                            let mut frame = 0
+                            if n_before <= 100:
+                                frame = min(max(pk, 0), TP - 1)
+                            if n_before > 100:
+                                if pk < prefix:
+                                    frame = min(max(pk, 0), TP - 1)
+                                if pk >= prefix:
+                                    frame = min(max(202 + pk - prefix, 0), TP - 1)
+                            vv = prompt[branch, slot, frame, D + d]
+                        acc[d] = fma(weight, vv, acc[d])
+                for d in 0..D:
+                    result[i, head, d] = acc[d] / running
+    return result
+
+native t2w_dit_attention for vulkan from "vulkan/t2w_dit_attention.comp":
+    static (T, H, D, B2, SLOTS, TP, CAP)
+    launch t2w_dit_attention:
+        threadgroups (H, T, 1)
+        threads_per_threadgroup (64, 1, 1)
+        shared_bytes ((D + 976) * 4)
+
+native t2w_dit_attention for cpu from "cpu/t2w_dit_attention.rs":
+    static (T, H, D, B2, SLOTS, TP, CAP)
+    launch t2w_dit_attention:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# DiT estimator input packing per frame: `[x, mu, spks, cond]` of width
+# `4 * C`, with `spks` broadcast over the frames.
+fn t2w_dit_pack[T, C](x: &tensor[T, C] f32, mu: &tensor[T, C] f32,
+    spks: &tensor[C] f32, cond: &tensor[T, C] f32) -> tensor[T, 4 * C] f32:
+    let mut result = tensor[T, 4 * C] f32
+    parallel for row in 0..T:
+        parallel for col in 0..C:
+            result[row, col] = x[row, col]
+            result[row, C + col] = mu[row, col]
+            result[row, 2 * C + col] = spks[col]
+            result[row, 3 * C + col] = cond[row, col]
+    return result
+
+native t2w_dit_pack for vulkan from "vulkan/t2w_dit_pack.comp":
+    static (T, C)
+    launch t2w_dit_pack:
+        threadgroups (ceil_div(C, 256), T, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_dit_pack for cpu from "cpu/t2w_dit_pack.rs":
+    static (T, C)
+    launch t2w_dit_pack:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Zero every row at or after the valid count `geometry[valid_slot]`.
+fn t2w_valid_rows[T, C](x: &tensor[T, C] f32, geometry: &tensor[16] i32,
+    valid_slot: i32) -> tensor[T, C] f32:
+    let mut result = tensor[T, C] f32
+    let valid = geometry[valid_slot]
+    parallel for row in 0..T:
+        parallel for col in 0..C:
+            let mut value = f32(0.0)
+            if i32(row) < valid:
+                value = x[row, col]
+            result[row, col] = value
+    return result
+
+native t2w_valid_rows for vulkan from "vulkan/t2w_valid_rows.comp":
+    static (T, C)
+    launch t2w_valid_rows:
+        threadgroups (ceil_div(C, 256), T, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_valid_rows for cpu from "cpu/t2w_valid_rows.rs":
+    static (T, C)
+    launch t2w_valid_rows:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)
+
+# Token table lookup: row `r` of the result is table row `tokens[r, 0]`.
+fn t2w_embed[T, V, D](table: &tensor[V, D] f32, tokens: &tensor[T, 2] i32) -> tensor[T, D] f32:
+    let mut result = tensor[T, D] f32
+    parallel for row in 0..T:
+        let token = min(max(tokens[row, 0], 0), i32(V) - 1)
+        parallel for col in 0..D:
+            result[row, col] = table[token, col]
+    return result
+
+native t2w_embed for vulkan from "vulkan/t2w_embed.comp":
+    static (T, V, D)
+    launch t2w_embed:
+        threadgroups (ceil_div(D, 256), T, 1)
+        threads_per_threadgroup (256, 1, 1)
+
+native t2w_embed for cpu from "cpu/t2w_embed.rs":
+    static (T, V, D)
+    launch t2w_embed:
+        threadgroups (T, 1, 1)
+        threads_per_threadgroup (1, 1, 1)

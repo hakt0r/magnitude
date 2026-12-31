@@ -34,9 +34,14 @@ use magnitude_engine::{
     assessment::AssessmentStructure,
     composition::{EngineConfiguration, ReadyEngine, ResolvedEngineConfiguration},
     error::{RequestError, UnloadCause},
-    options::{ModelMethod, ModelPolicy, PackageOptions, ProjectorSelection, standard_service_limits},
+    options::{
+        ModelMethod, ModelPolicy, PackageOptions, ProjectorSelection, standard_service_limits,
+    },
     planning::plan_execution,
-    worker::{RequestEvent, RequestOptions, WorkerProcess, WorkerReport, connect_worker, observe_worker_process},
+    worker::{
+        RequestEvent, RequestOptions, WorkerProcess, WorkerReport, connect_worker,
+        observe_worker_process,
+    },
 };
 use magnitude_executor::{
     ExecutionPath, UnpreparedUnits,
@@ -113,13 +118,31 @@ pub fn load(load: Load) -> Result<(), String> {
     } = load;
     // A decoded template's load holds its context and the decode's tokens.
     let decode = decode
-        .map(|decode| Ok::<_, String>((crate::template::TemplateFile::read(&decode.template)?, decode)))
+        .map(|decode| {
+            Ok::<_, String>((
+                crate::template::TemplateFile::read(&decode.template)?,
+                decode,
+            ))
+        })
         .transpose()?;
     let context_tokens = match &decode {
         Some((template, decode)) => Some(template.context + decode.tokens),
         None => context_tokens,
     };
-    let Planned { host, manifest, devices, structure, planned } = plan(backend, &target, kernel_cache.clone(), numerical_profile, context_tokens, weight_cap)?;
+    let Planned {
+        host,
+        manifest,
+        devices,
+        structure,
+        planned,
+    } = plan(
+        backend,
+        &target,
+        kernel_cache.clone(),
+        numerical_profile,
+        context_tokens,
+        weight_cap,
+    )?;
     let decode = decode
         .map(|(template, decode)| Ok::<_, String>((lane_prompt(&host, &template)?, decode)))
         .transpose()?;
@@ -139,21 +162,36 @@ pub fn load(load: Load) -> Result<(), String> {
         .expert_bank()
         .map(|bank| {
             let metadata = |holding: magnitude_executor::BankHolding, floor: u64, initial: u64| {
-                let kind = bank.holding_storage(holding).ok_or_else(|| format!("{holding:?} of a bank without it"))?.storage();
-                Ok::<_, String>((format!("{holding:?}"), json!({
-                    "floor": floor, "initial": initial,
-                    "stores": store::holding_stores(&devices, &structure.selected.info, kind),
-                })))
+                let kind = bank
+                    .holding_storage(holding)
+                    .ok_or_else(|| format!("{holding:?} of a bank without it"))?
+                    .storage();
+                Ok::<_, String>((
+                    format!("{holding:?}"),
+                    json!({
+                        "floor": floor, "initial": initial,
+                        "stores": store::holding_stores(&devices, &structure.selected.info, kind),
+                    }),
+                ))
             };
             let mut holdings = serde_json::Map::new();
-            let (name, value) = metadata(magnitude_executor::BankHolding::Experts, bank.floor(), bank.slots)?;
+            let (name, value) = metadata(
+                magnitude_executor::BankHolding::Experts,
+                bank.floor(),
+                bank.slots,
+            )?;
             holdings.insert(name, value);
             if bank.host_ceiling().is_some() {
-                let (name, value) = metadata(magnitude_executor::BankHolding::Host, 0, bank.host_slots)?;
+                let (name, value) =
+                    metadata(magnitude_executor::BankHolding::Host, 0, bank.host_slots)?;
                 holdings.insert(name, value);
             }
             for (table, plan) in bank.tables.iter().enumerate() {
-                let (name, value) = metadata(magnitude_executor::BankHolding::Table { table }, plan.floor, plan.floor)?;
+                let (name, value) = metadata(
+                    magnitude_executor::BankHolding::Table { table },
+                    plan.floor,
+                    plan.floor,
+                )?;
                 holdings.insert(name, value);
             }
             Ok::<_, String>(json!({
@@ -192,7 +230,14 @@ pub fn load(load: Load) -> Result<(), String> {
         "recorded_graphs": bounds.recorded_graph_bytes,
         "device_process": bounds.device_process.bytes()?,
     });
-    let storage = sum(&[weights, charge.startup_state_bytes, bounds.prepared_resource_bytes()?], "storage bytes")?;
+    let storage = sum(
+        &[
+            weights,
+            charge.startup_state_bytes,
+            bounds.prepared_resource_bytes()?,
+        ],
+        "storage bytes",
+    )?;
     let host_terms = sum(
         &[
             charge.host_table_bytes,
@@ -217,13 +262,17 @@ pub fn load(load: Load) -> Result<(), String> {
     let forwarding = {
         let rooms = Arc::clone(&rooms);
         seismic::threads::spawn("memory-forward", move || forward(diagnostics, &rooms))
-        .expect("invariant violated: the host starts a thread")
+            .expect("invariant violated: the host starts a thread")
     };
     let mut pressure = pressure
         .zip(pressed)
         .map(|(pressing, store)| Pressure::new(backend, pressing, store, rooms));
-    let loaded = connect_worker(transport, Some((*manifest, UnpreparedUnits::ServeDefaults)), |_| {})
-        .map_err(|error| error.to_string())?;
+    let loaded = connect_worker(
+        transport,
+        Some((*manifest, UnpreparedUnits::ServeDefaults)),
+        |_| {},
+    )
+    .map_err(|error| error.to_string())?;
     let LoadAttempt::Loaded(connection) = loaded else {
         return Err("a load serving canonical defaults stopped unprepared".into());
     };
@@ -234,7 +283,10 @@ pub fn load(load: Load) -> Result<(), String> {
         None => (None, None),
         Some((prompt, decode)) => {
             let loaded = crate::engine::cached_pages(&expert_ranges)?;
-            let tokens = match (generate(&engine, &prompt, &decode, pressure.as_mut()), pressure.as_mut()) {
+            let tokens = match (
+                generate(&engine, &prompt, &decode, pressure.as_mut()),
+                pressure.as_mut(),
+            ) {
                 (Ok(tokens), _) => Some(tokens),
                 (Err(Failure::Unloaded(failure)), Some(pressure)) => {
                     pressure.failed(failure)?;
@@ -284,13 +336,16 @@ pub fn load(load: Load) -> Result<(), String> {
     // A heap reader attaches to the loaded worker while standard input is
     // open.
     if hold {
-        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).map_err(|error| error.to_string())?;
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink())
+            .map_err(|error| error.to_string())?;
     }
     // The worker ends once its host is gone, and its last diagnostics are
     // passed on once its stream closes.
     drop(engine);
     retire(WorkerReport::Reported)?;
-    forwarding.join().expect("the worker's diagnostics reader's panic ends the process")
+    forwarding
+        .join()
+        .expect("the worker's diagnostics reader's panic ends the process")
 }
 
 /// What a store's latest memory reading says a press must take past the
@@ -307,7 +362,10 @@ struct StoreRoom {
 /// Pass each line of the worker's `diagnostics` on to this process's
 /// standard error unchanged, keeping `rooms` at each store's latest
 /// reading of its room ([`room_read`]), until the stream closes.
-fn forward(diagnostics: std::fs::File, rooms: &Mutex<HashMap<String, StoreRoom>>) -> Result<(), String> {
+fn forward(
+    diagnostics: std::fs::File,
+    rooms: &Mutex<HashMap<String, StoreRoom>>,
+) -> Result<(), String> {
     use std::io::{BufRead, Write};
     let mut lines = std::io::BufReader::new(diagnostics);
     let mut line = Vec::new();
@@ -316,10 +374,17 @@ fn forward(diagnostics: std::fs::File, rooms: &Mutex<HashMap<String, StoreRoom>>
     let mut refused = Ok(());
     loop {
         line.clear();
-        if lines.read_until(b'\n', &mut line).map_err(|error| error.to_string())? == 0 {
+        if lines
+            .read_until(b'\n', &mut line)
+            .map_err(|error| error.to_string())?
+            == 0
+        {
             return refused;
         }
-        std::io::stderr().lock().write_all(&line).map_err(|error| error.to_string())?;
+        std::io::stderr()
+            .lock()
+            .write_all(&line)
+            .map_err(|error| error.to_string())?;
         if let (Ok(text), Ok(())) = (std::str::from_utf8(&line), &refused) {
             match room_read(text.trim_end()) {
                 Ok(Some((store, room))) => {
@@ -346,9 +411,17 @@ fn room_read(line: &str) -> Result<Option<(String, StoreRoom)>, String> {
     if event["message"].as_str() != Some("memory read") {
         return Ok(None);
     }
-    match (event["store"].as_str(), event["guarantee"].as_u64(), event["bank_block"].as_u64()) {
-        (Some(store), Some(guarantee), Some(block)) => Ok(Some((store.to_owned(), StoreRoom { guarantee, block }))),
-        _ => Err(format!("a memory reading without its store, guarantee and bank block: {line}")),
+    match (
+        event["store"].as_str(),
+        event["guarantee"].as_u64(),
+        event["bank_block"].as_u64(),
+    ) {
+        (Some(store), Some(guarantee), Some(block)) => {
+            Ok(Some((store.to_owned(), StoreRoom { guarantee, block })))
+        }
+        _ => Err(format!(
+            "a memory reading without its store, guarantee and bank block: {line}"
+        )),
     }
 }
 
@@ -384,8 +457,14 @@ fn plan(
     let devices = Devices::discover(&[]).map_err(|error| error.to_string())?;
     let topology = devices.topology();
     let release = ReleaseRate::of_machine(kernel_cache.as_deref().zip(Some(&*topology)));
-    let ResolvedEngineConfiguration { host, manifest } =
-        configured(target, policy.clone(), context_tokens, device, kernel_cache, release)?;
+    let ResolvedEngineConfiguration { host, manifest } = configured(
+        target,
+        policy.clone(),
+        context_tokens,
+        device,
+        kernel_cache,
+        release,
+    )?;
     let (structure, planned) = charged(&devices, &manifest, device, release, policy)?;
     Ok(Planned {
         host,
@@ -412,6 +491,9 @@ fn configured(
             target_shards: target.to_vec(),
             projector: ProjectorSelection::Disabled,
             draft: None,
+            audio: None,
+            tts: None,
+            token2wav_dir: None,
         },
         model: policy,
         context_tokens,
@@ -444,8 +526,10 @@ fn charged(
         standard_service_limits(),
     )
     .map_err(|error| error.to_string())?;
-    magnitude_engine::composition::in_process_priced(manifest, || Ok(())).map_err(|error| error.to_string())?;
-    let planned = plan_execution(manifest, &structure.selected).map_err(|error| error.to_string())?;
+    magnitude_engine::composition::in_process_priced(manifest, || Ok(()))
+        .map_err(|error| error.to_string())?;
+    let planned =
+        plan_execution(manifest, &structure.selected).map_err(|error| error.to_string())?;
     Ok((structure, planned))
 }
 
@@ -484,27 +568,57 @@ pub fn occupy(backend: BackendName, selected: PressureStore) -> Result<(), Strin
     let mut target = store::Target::open(backend, selected)?;
     let before = target.snapshot()?;
     let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).map_err(|error| error.to_string())? == 0 { return Ok(()); }
-    let guarantee = line.trim().parse::<u64>().map_err(|error| format!("the load's guarantee {line:?}: {error}"))?;
+    if std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?
+        == 0
+    {
+        return Ok(());
+    }
+    let guarantee = line
+        .trim()
+        .parse::<u64>()
+        .map_err(|error| format!("the load's guarantee {line:?}: {error}"))?;
     let headroom = target.settled_headroom()?;
     let approach = headroom.saturating_sub(guarantee);
     let approaching = Instant::now();
     let approached = target.take(approach, 0)?;
-    println!("{}", json!({ "approached": approach, "headroom": headroom, "guarantee": guarantee,
+    println!(
+        "{}",
+        json!({ "approached": approach, "headroom": headroom, "guarantee": guarantee,
         "seconds": approaching.elapsed().as_secs_f64(), "at": unix_seconds(), "before": before,
-        "observation": target.snapshot()? }));
+        "observation": target.snapshot()? })
+    );
     line.clear();
-    if std::io::stdin().read_line(&mut line).map_err(|error| error.to_string())? == 0 { return Ok(()); }
-    let block = line.trim().parse::<u64>().map_err(|error| format!("the bank's block {line:?}: {error}"))?;
+    if std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?
+        == 0
+    {
+        return Ok(());
+    }
+    let block = line
+        .trim()
+        .parse::<u64>()
+        .map_err(|error| format!("the bank's block {line:?}: {error}"))?;
     let headroom = target.settled_headroom()?;
     let (pressed, press) = target.press(headroom, block, 1)?;
-    println!("{}", json!({ "occupied": approach + press, "headroom": headroom, "block": block, "at": unix_seconds(),
-        "observation": target.snapshot()? }));
-    let released = std::io::stdin().read_line(&mut line).map_err(|error| error.to_string())?;
+    println!(
+        "{}",
+        json!({ "occupied": approach + press, "headroom": headroom, "block": block, "at": unix_seconds(),
+        "observation": target.snapshot()? })
+    );
+    let released = std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|error| error.to_string())?;
     drop(pressed);
-    println!("{}", json!({ "released": press, "at": unix_seconds(), "observation": target.snapshot()? }));
+    println!(
+        "{}",
+        json!({ "released": press, "at": unix_seconds(), "observation": target.snapshot()? })
+    );
     if released != 0 {
-        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).map_err(|error| error.to_string())?;
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink())
+            .map_err(|error| error.to_string())?;
     }
     drop(approached);
     Ok(())
@@ -521,7 +635,8 @@ pub fn occupy(backend: BackendName, selected: PressureStore) -> Result<(), Strin
 /// before) follows it, so the bank would yield to the approach itself
 /// before any press.
 fn written(bytes: u64, seed: usize) -> Result<Vec<u64>, String> {
-    let mut held = vec![0u64; usize::try_from(bytes.div_ceil(8)).map_err(|error| error.to_string())?];
+    let mut held =
+        vec![0u64; usize::try_from(bytes.div_ceil(8)).map_err(|error| error.to_string())?];
     let words = &mut held;
     seismic::threads::run("memory-writer", move || {
         yielding()?;
@@ -549,16 +664,24 @@ fn yielding() -> Result<(), String> {
         let unprioritized = libc::sched_param { sched_priority: 0 };
         // SAFETY: sets the calling thread's policy from a valid parameter.
         if unsafe { libc::sched_setscheduler(0, libc::SCHED_IDLE, &unprioritized) } != 0 {
-            return Err(format!("a pressing thread cannot take SCHED_IDLE: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "a pressing thread cannot take SCHED_IDLE: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
         // SAFETY: sets the calling thread's own class.
-        match unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0) } {
+        match unsafe {
+            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0)
+        } {
             0 => Ok(()),
-            code => Err(format!("a pressing thread cannot take the background class: {}", std::io::Error::from_raw_os_error(code))),
+            code => Err(format!(
+                "a pressing thread cannot take the background class: {}",
+                std::io::Error::from_raw_os_error(code)
+            )),
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -606,7 +729,12 @@ impl From<RequestError> for Failure {
 /// Decode `prompt` greedily: `decode.tokens` tokens from its first
 /// `decode.prompt_tokens`, or, under `pressure`, as long as its window needs
 /// ([`Pressure::decode`]). The prompt's tokens decoded from, and the tokens.
-fn generate(engine: &ReadyEngine, prompt: &[TokenId], decode: &Decode, pressure: Option<&mut Pressure>) -> Result<(usize, Vec<u32>), Failure> {
+fn generate(
+    engine: &ReadyEngine,
+    prompt: &[TokenId],
+    decode: &Decode,
+    pressure: Option<&mut Pressure>,
+) -> Result<(usize, Vec<u32>), Failure> {
     match pressure {
         Some(pressure) => pressure.decode(engine, prompt, decode.tokens),
         None => {
@@ -622,11 +750,17 @@ fn generate(engine: &ReadyEngine, prompt: &[TokenId], decode: &Decode, pressure:
 
 /// Lane 0 of `template`, rendered at its context as the engine serves it:
 /// its tokens.
-fn lane_prompt(host: &magnitude_engine::host::HostArtifacts, template: &crate::template::TemplateFile) -> Result<Vec<TokenId>, String> {
+fn lane_prompt(
+    host: &magnitude_engine::host::HostArtifacts,
+    template: &crate::template::TemplateFile,
+) -> Result<Vec<TokenId>, String> {
     let options = crate::render::standard_request_options();
     // The served model's name does not change the prompt.
     let renderer = crate::render::Renderer::new(host, "evaluation", &options);
-    let session = template.sessions.first().expect("a template file holds a lane");
+    let session = template
+        .sessions
+        .first()
+        .expect("a template file holds a lane");
     let rendered = renderer
         .render_lane(&template.name, 0, session, template.context)
         .map_err(|error| format!("{} lane 0: {error}", template.name))?;
@@ -705,7 +839,11 @@ fn decoded(
                 }
                 Some(RequestEvent::Completed { .. }) => return Ok((tokens, false)),
                 Some(RequestEvent::Failed(error)) => return Err(error.into()),
-                None => return Err(Failure::Cell("the request ended without a terminal event".into())),
+                None => {
+                    return Err(Failure::Cell(
+                        "the request ended without a terminal event".into(),
+                    ));
+                }
             }
         }
     })
@@ -740,13 +878,27 @@ enum Stage {
     Before,
     /// Pressing is signalled, `last` the latest output that found it not yet
     /// landing.
-    Pressing { last: usize },
-    Landing { from: usize },
-    Held { from: usize, held: usize },
+    Pressing {
+        last: usize,
+    },
+    Landing {
+        from: usize,
+    },
+    Held {
+        from: usize,
+        held: usize,
+    },
     /// The window closed at `to` and the press is given back.
-    Freeing { from: usize, to: usize },
+    Freeing {
+        from: usize,
+        to: usize,
+    },
     /// The press is back from output `back` on.
-    Freed { from: usize, to: usize, back: usize },
+    Freed {
+        from: usize,
+        to: usize,
+        back: usize,
+    },
 }
 
 /// The window a pressured decode is measured in. Pressing is signalled once
@@ -794,16 +946,41 @@ impl Window {
     /// do.
     fn next(&mut self, decoded: usize, pressed: Pressed) -> Next {
         let (stage, next) = match (self.stage, pressed) {
-            (Stage::Before, _) if decoded >= self.press_at => (Stage::Pressing { last: decoded }, Next::Press),
-            (Stage::Pressing { last }, Pressed::Landing) => (Stage::Landing { from: last }, Next::Decode),
-            (Stage::Pressing { last }, Pressed::Held) => (Stage::Held { from: last, held: decoded }, Next::Decode),
+            (Stage::Before, _) if decoded >= self.press_at => {
+                (Stage::Pressing { last: decoded }, Next::Press)
+            }
+            (Stage::Pressing { last }, Pressed::Landing) => {
+                (Stage::Landing { from: last }, Next::Decode)
+            }
+            (Stage::Pressing { last }, Pressed::Held) => (
+                Stage::Held {
+                    from: last,
+                    held: decoded,
+                },
+                Next::Decode,
+            ),
             (Stage::Pressing { .. }, _) => (Stage::Pressing { last: decoded }, Next::Decode),
-            (Stage::Landing { from }, Pressed::Held) => (Stage::Held { from, held: decoded }, Next::Decode),
+            (Stage::Landing { from }, Pressed::Held) => (
+                Stage::Held {
+                    from,
+                    held: decoded,
+                },
+                Next::Decode,
+            ),
             (Stage::Held { from, held }, _) if decoded >= held + self.span => {
                 (Stage::Freeing { from, to: decoded }, Next::Free)
             }
-            (Stage::Freeing { from, to }, Pressed::Released) => (Stage::Freed { from, to, back: decoded }, Next::Decode),
-            (Stage::Freed { back, .. }, _) if decoded >= back + self.after => (self.stage, Next::Stop),
+            (Stage::Freeing { from, to }, Pressed::Released) => (
+                Stage::Freed {
+                    from,
+                    to,
+                    back: decoded,
+                },
+                Next::Decode,
+            ),
+            (Stage::Freed { back, .. }, _) if decoded >= back + self.after => {
+                (self.stage, Next::Stop)
+            }
             (stage, _) => (stage, Next::Decode),
         };
         self.stage = stage;
@@ -824,7 +1001,9 @@ impl Window {
     fn ended(&self, decoded: usize) -> String {
         match self.stage {
             Stage::Before | Stage::Pressing { .. } | Stage::Landing { .. } => {
-                format!("pressure missed: the decode ended at token {decoded}, before the pressure was held")
+                format!(
+                    "pressure missed: the decode ended at token {decoded}, before the pressure was held"
+                )
             }
             Stage::Held { held, .. } => format!(
                 "the decode ended at token {decoded}, {} of the {} tokens its window holds under the held pressure",
@@ -832,7 +1011,10 @@ impl Window {
                 self.span
             ),
             Stage::Freeing { to, .. } => {
-                format!("the decode ended at token {decoded}, {} tokens after its window, before the press was back", decoded - to)
+                format!(
+                    "the decode ended at token {decoded}, {} tokens after its window, before the press was back",
+                    decoded - to
+                )
             }
             Stage::Freed { back, .. } => format!(
                 "the decode ended at token {decoded}, {} of the {} tokens after the press was back",
@@ -873,7 +1055,12 @@ struct Sibling {
 }
 
 impl Pressure {
-    fn new(backend: BackendName, pressing: Pressing, store: String, rooms: Arc<Mutex<HashMap<String, StoreRoom>>>) -> Self {
+    fn new(
+        backend: BackendName,
+        pressing: Pressing,
+        store: String,
+        rooms: Arc<Mutex<HashMap<String, StoreRoom>>>,
+    ) -> Self {
         Self {
             backend,
             record: serde_json::Map::new(),
@@ -894,7 +1081,12 @@ impl Pressure {
     /// everything else the store gives, at the rate one program takes memory
     /// ([`written`]), which no decode's room need hold. The prompt's tokens
     /// decoded from, and the tokens.
-    fn decode(&mut self, engine: &ReadyEngine, prompt: &[TokenId], tokens: usize) -> Result<(usize, Vec<u32>), Failure> {
+    fn decode(
+        &mut self,
+        engine: &ReadyEngine,
+        prompt: &[TokenId],
+        tokens: usize,
+    ) -> Result<(usize, Vec<u32>), Failure> {
         let mut window = Window::of(tokens, self.pressing.from_prompt);
         let mut times = Vec::new();
         decoded(engine, prompt, window.span, |moment| {
@@ -907,7 +1099,11 @@ impl Pressure {
             (Some(&(first, from)), Some(&(last, to))) if last > first => {
                 to.duration_since(from).as_secs_f64() / (last - first) as f64
             }
-            _ => return Err(Failure::Cell("the step's timing decode gave fewer than two outputs".into())),
+            _ => {
+                return Err(Failure::Cell(
+                    "the step's timing decode gave fewer than two outputs".into(),
+                ));
+            }
         };
         let (rate, store) = self.approach()?;
         // The press is what the store still gives, the guarantee the
@@ -919,7 +1115,11 @@ impl Pressure {
         let length = context
             .checked_sub(room)
             .filter(|&length| length > 0)
-            .ok_or_else(|| format!("a {context}-token context holds no prompt beside the window's {room} tokens"))?
+            .ok_or_else(|| {
+                format!(
+                    "a {context}-token context holds no prompt beside the window's {room} tokens"
+                )
+            })?
             .min(prompt.len());
         self.record.insert(
             "sizing".into(),
@@ -942,7 +1142,10 @@ impl Pressure {
                 Next::Decode => Ok(false),
                 Next::Press => self.press(decoded, store.block).map(|()| false),
                 Next::Free => {
-                    self.record.insert("freeing".into(), json!({ "at": unix_seconds(), "token": decoded }));
+                    self.record.insert(
+                        "freeing".into(),
+                        json!({ "at": unix_seconds(), "token": decoded }),
+                    );
                     self.give_back().map(|()| false)
                 }
                 Next::Stop => Ok(true),
@@ -950,7 +1153,8 @@ impl Pressure {
         })?;
         self.free()?;
         let (from, to) = window.tokens();
-        self.record.insert("window".into(), json!({ "from": from, "to": to }));
+        self.record
+            .insert("window".into(), json!({ "from": from, "to": to }));
         match stopped {
             true => Ok((length, decoded)),
             false => Err(Failure::Cell(window.ended(decoded.len()))),
@@ -972,7 +1176,12 @@ impl Pressure {
             .expect("the rooms' lock")
             .get(&self.store)
             .copied()
-            .ok_or_else(|| format!("the load read no memory of the pressed store {} before the approach", self.store))?;
+            .ok_or_else(|| {
+                format!(
+                    "the load read no memory of the pressed store {} before the approach",
+                    self.store
+                )
+            })?;
         let guarantee = room.guarantee;
         let mut child = std::process::Command::new(std::env::current_exe().map_err(text)?)
             .args([
@@ -993,8 +1202,9 @@ impl Pressure {
         let reader = seismic::threads::spawn("occupant-reports", move || {
             for line in std::io::BufRead::lines(output) {
                 let report = line.map_err(|error| error.to_string()).and_then(|line| {
-                    serde_json::from_str(&line)
-                        .map_err(|error| format!("the occupying process reported {line:?}: {error}"))
+                    serde_json::from_str(&line).map_err(|error| {
+                        format!("the occupying process reported {line:?}: {error}")
+                    })
                 });
                 if sender.send(report).is_err() {
                     return;
@@ -1004,23 +1214,47 @@ impl Pressure {
         .expect("invariant violated: the host starts a thread");
         let approached = match reports.recv() {
             Ok(report) => report?,
-            Err(_) => return Err(format!("the occupying process ended before it approached: {}", child.wait().map_err(text)?)),
+            Err(_) => {
+                return Err(format!(
+                    "the occupying process ended before it approached: {}",
+                    child.wait().map_err(text)?
+                ));
+            }
         };
-        self.sibling = Some(Sibling { input, child, reports, reader });
+        self.sibling = Some(Sibling {
+            input,
+            child,
+            reports,
+            reader,
+        });
         self.recorded(vec![Ok(approached)])?;
         let approach = &self.record["approached"];
-        match (approach["approached"].as_u64(), approach["seconds"].as_f64()) {
-            (Some(bytes), Some(seconds)) if bytes > 0 && seconds > 0.0 => Ok((bytes as f64 / seconds, room)),
-            _ => Err(format!("the occupying process approached by nothing to time: {approach}")),
+        match (
+            approach["approached"].as_u64(),
+            approach["seconds"].as_f64(),
+        ) {
+            (Some(bytes), Some(seconds)) if bytes > 0 && seconds > 0.0 => {
+                Ok((bytes as f64 / seconds, room))
+            }
+            _ => Err(format!(
+                "the occupying process approached by nothing to time: {approach}"
+            )),
         }
     }
 
     /// Signal pressing, `decoded` tokens out: the occupying process takes
     /// the rest and the bank's `block` once it has approached.
     fn press(&mut self, decoded: usize, block: u64) -> Result<(), String> {
-        let sibling = self.sibling.as_mut().ok_or("pressing starts once approached")?;
-        std::io::Write::write_all(&mut sibling.input, format!("{block}\n").as_bytes()).map_err(|error| error.to_string())?;
-        self.record.insert("started".into(), json!({ "at": unix_seconds(), "token": decoded }));
+        let sibling = self
+            .sibling
+            .as_mut()
+            .ok_or("pressing starts once approached")?;
+        std::io::Write::write_all(&mut sibling.input, format!("{block}\n").as_bytes())
+            .map_err(|error| error.to_string())?;
+        self.record.insert(
+            "started".into(),
+            json!({ "at": unix_seconds(), "token": decoded }),
+        );
         Ok(())
     }
 
@@ -1074,30 +1308,45 @@ impl Pressure {
     /// step, the model unloaded, which the report reads beside the releases.
     /// The memory is given back.
     fn failed(&mut self, failure: String) -> Result<(), String> {
-        self.record.insert("ended".into(), json!({ "at": unix_seconds(), "failure": failure }));
+        self.record.insert(
+            "ended".into(),
+            json!({ "at": unix_seconds(), "failure": failure }),
+        );
         self.free()
     }
 
     /// Signal the occupying process to give its press back, which it does
     /// as the decode goes on, reporting `released`.
     fn give_back(&mut self) -> Result<(), String> {
-        let sibling = self.sibling.as_mut().ok_or("the press is given back once approached")?;
+        let sibling = self
+            .sibling
+            .as_mut()
+            .ok_or("the press is given back once approached")?;
         std::io::Write::write_all(&mut sibling.input, b"\n").map_err(|error| error.to_string())
     }
 
     /// Give every byte back and wait until it is, recording the reports the
     /// occupying process made and when it ended.
     fn free(&mut self) -> Result<(), String> {
-        if let Some(Sibling { mut child, input, reports, reader }) = self.sibling.take() {
+        if let Some(Sibling {
+            mut child,
+            input,
+            reports,
+            reader,
+        }) = self.sibling.take()
+        {
             drop(input);
             let status = child.wait().map_err(|error| error.to_string())?;
             if !status.success() {
                 return Err(format!("the occupying process failed: {status}"));
             }
-            reader.join().expect("the occupying process's reader's panic ends the process");
+            reader
+                .join()
+                .expect("the occupying process's reader's panic ends the process");
             self.recorded(reports.try_iter().collect())?;
             if self.record.contains_key("started") {
-                self.record.insert("freed".into(), json!({ "at": unix_seconds() }));
+                self.record
+                    .insert("freed".into(), json!({ "at": unix_seconds() }));
             }
         }
         Ok(())
@@ -1163,7 +1412,10 @@ struct Events;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let mut fields = Fields(serde_json::Map::from_iter([("at".to_owned(), json!(unix_seconds()))]));
+        let mut fields = Fields(serde_json::Map::from_iter([(
+            "at".to_owned(),
+            json!(unix_seconds()),
+        )]));
         event.record(&mut fields);
         eprintln!("magnitude-harness: event {}", Value::Object(fields.0));
     }
@@ -1194,7 +1446,8 @@ impl tracing::field::Visit for Fields {
     }
 
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), json!(format!("{value:?}")));
+        self.0
+            .insert(field.name().into(), json!(format!("{value:?}")));
     }
 }
 
@@ -1215,7 +1468,16 @@ mod tests {
             {
                 let (mut class, mut priority) = (libc::qos_class_t::QOS_CLASS_UNSPECIFIED, 0);
                 // SAFETY: reads the calling thread's own class into locals.
-                assert_eq!(unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority) }, 0);
+                assert_eq!(
+                    unsafe {
+                        libc::pthread_get_qos_class_np(
+                            libc::pthread_self(),
+                            &mut class,
+                            &mut priority,
+                        )
+                    },
+                    0
+                );
                 assert!(matches!(class, libc::qos_class_t::QOS_CLASS_BACKGROUND));
             }
         })
@@ -1227,7 +1489,11 @@ mod tests {
     /// from output `landing`, held from output `held` and its press back from
     /// output `back` on: each output's action but decoding, until it stops or
     /// `outputs` are out.
-    fn drive(window: &mut Window, (landing, held, back): (usize, usize, usize), outputs: usize) -> Vec<(usize, Next)> {
+    fn drive(
+        window: &mut Window,
+        (landing, held, back): (usize, usize, usize),
+        outputs: usize,
+    ) -> Vec<(usize, Next)> {
         let pressed = |decoded| match decoded {
             decoded if decoded >= back => Pressed::Released,
             decoded if decoded >= held => Pressed::Held,
@@ -1306,7 +1572,10 @@ mod tests {
     fn the_pressure_lands_on_its_signal_and_approach_and_is_held_once_occupied() {
         let mut pressure = Pressure {
             backend: BackendName::Cpu,
-            pressing: Pressing { store: PressureStore::Host, from_prompt: false },
+            pressing: Pressing {
+                store: PressureStore::Host,
+                from_prompt: false,
+            },
             store: "HostRam".into(),
             rooms: Arc::new(Mutex::new(HashMap::new())),
             sibling: None,
@@ -1314,21 +1583,36 @@ mod tests {
             steps: Vec::new(),
         };
         assert_eq!(pressure.landed(), Pressed::Unlanded);
-        pressure.recorded(vec![Ok(json!({ "approached": 1, "headroom": 2, "at": 0.0 }))]).unwrap();
+        pressure
+            .recorded(vec![Ok(
+                json!({ "approached": 1, "headroom": 2, "at": 0.0 }),
+            )])
+            .unwrap();
         assert_eq!(pressure.landed(), Pressed::Unlanded);
-        pressure.record.insert("started".into(), json!({ "at": 0.0, "token": 3 }));
+        pressure
+            .record
+            .insert("started".into(), json!({ "at": 0.0, "token": 3 }));
         assert_eq!(pressure.landed(), Pressed::Landing);
-        pressure.recorded(vec![Ok(json!({ "occupied": 3, "headroom": 2, "at": 1.0 }))]).unwrap();
+        pressure
+            .recorded(vec![Ok(json!({ "occupied": 3, "headroom": 2, "at": 1.0 }))])
+            .unwrap();
         assert_eq!(pressure.landed(), Pressed::Held);
-        pressure.recorded(vec![Ok(json!({ "released": 3, "at": 2.0 }))]).unwrap();
+        pressure
+            .recorded(vec![Ok(json!({ "released": 3, "at": 2.0 }))])
+            .unwrap();
         assert_eq!(pressure.landed(), Pressed::Released);
         assert!(pressure.recorded(vec![Ok(json!({ "other": 1 }))]).is_err());
         assert!(pressure.recorded(vec![Err("unreadable".into())]).is_err());
 
         pressure.free().unwrap();
         assert!(!pressure.record.contains_key("freed"));
-        pressure.failed("model unloaded: memory pressure".into()).unwrap();
-        assert_eq!(pressure.record["ended"]["failure"], "model unloaded: memory pressure");
+        pressure
+            .failed("model unloaded: memory pressure".into())
+            .unwrap();
+        assert_eq!(
+            pressure.record["ended"]["failure"],
+            "model unloaded: memory pressure"
+        );
     }
 
     /// A memory reading gives its store's guarantee and bank block; any
@@ -1338,15 +1622,46 @@ mod tests {
     fn the_room_follows_the_memory_readings() {
         let event = |fields: &str| format!("magnitude-harness: event {{\"at\":1.0,{fields}}}");
         assert_eq!(
-            room_read(&event(r#""message":"memory read","store":"HostRam","guarantee":361000000,"bank_block":100700160,"budget":9"#)),
-            Ok(Some(("HostRam".to_owned(), StoreRoom { guarantee: 361_000_000, block: 100_700_160 })))
+            room_read(&event(
+                r#""message":"memory read","store":"HostRam","guarantee":361000000,"bank_block":100700160,"budget":9"#
+            )),
+            Ok(Some((
+                "HostRam".to_owned(),
+                StoreRoom {
+                    guarantee: 361_000_000,
+                    block: 100_700_160
+                }
+            )))
         );
-        assert_eq!(room_read(&event(r#""message":"graph slots released","slots":5,"released":198745616"#)), Ok(None));
-        assert_eq!(room_read("magnitude-harness: memory read, 99 bytes"), Ok(None));
+        assert_eq!(
+            room_read(&event(
+                r#""message":"graph slots released","slots":5,"released":198745616"#
+            )),
+            Ok(None)
+        );
+        assert_eq!(
+            room_read("magnitude-harness: memory read, 99 bytes"),
+            Ok(None)
+        );
         assert_eq!(room_read("magnitude-harness: event {not json"), Ok(None));
-        assert!(room_read(&event(r#""message":"memory read","store":"HostRam","bank_block":1"#)).is_err());
-        assert!(room_read(&event(r#""message":"memory read","store":"HostRam","guarantee":1"#)).is_err());
-        assert!(room_read(&event(r#""message":"memory read","guarantee":1,"bank_block":1"#)).is_err());
+        assert!(
+            room_read(&event(
+                r#""message":"memory read","store":"HostRam","bank_block":1"#
+            ))
+            .is_err()
+        );
+        assert!(
+            room_read(&event(
+                r#""message":"memory read","store":"HostRam","guarantee":1"#
+            ))
+            .is_err()
+        );
+        assert!(
+            room_read(&event(
+                r#""message":"memory read","guarantee":1,"bank_block":1"#
+            ))
+            .is_err()
+        );
     }
 
     /// The pressure's words fill every byte asked, none of them zero or
@@ -1356,7 +1671,10 @@ mod tests {
         let words = written(4096 * 3 + 1, 1).unwrap();
         assert_eq!(words.len(), (4096 * 3 + 1usize).div_ceil(8));
         assert!(words.iter().all(|&word| word != 0));
-        assert_eq!(words.iter().collect::<std::collections::HashSet<_>>().len(), words.len());
+        assert_eq!(
+            words.iter().collect::<std::collections::HashSet<_>>().len(),
+            words.len()
+        );
         assert_ne!(written(64, 0).unwrap(), written(64, 1).unwrap());
     }
 
@@ -1367,14 +1685,22 @@ mod tests {
         let unloaded = RequestError::ModelUnloaded {
             cause: UnloadCause::MemoryPressure,
         };
-        assert_eq!(Failure::from(unloaded.clone()), Failure::Unloaded(unloaded.to_string()));
+        assert_eq!(
+            Failure::from(unloaded.clone()),
+            Failure::Unloaded(unloaded.to_string())
+        );
         for error in [
             RequestError::ModelUnloaded {
                 cause: UnloadCause::Shutdown,
             },
-            RequestError::InvalidRequest { reason: "a bad prompt".into() },
+            RequestError::InvalidRequest {
+                reason: "a bad prompt".into(),
+            },
         ] {
-            assert_eq!(Failure::from(error.clone()), Failure::Cell(error.to_string()));
+            assert_eq!(
+                Failure::from(error.clone()),
+                Failure::Cell(error.to_string())
+            );
         }
     }
 

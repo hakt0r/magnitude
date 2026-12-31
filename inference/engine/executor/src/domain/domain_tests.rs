@@ -2,13 +2,13 @@
 
 use super::fixtures::*;
 use super::*;
+use crate::operators::attention::tests::selected::{self, CompressedForm};
 use crate::{
     ResourceLimits,
     completion::CompletionWake,
     platform,
     programs::{CompletedHeadWork, CompletedVisionWork},
 };
-use crate::operators::attention::tests::selected::{self, CompressedForm};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -120,11 +120,7 @@ fn ready_target_can_abort_then_reconcile() {
     assert_eq!(domain.resume_state(request).unwrap().target.position(), 0);
     let flight = submit_reserved_target(&mut domain, bindings, vec![forward(request, 0)]);
     let (pending, _) = finish_one(&mut domain, flight);
-    assert!(
-        domain
-            .reconcile(pending, PhysicalDecision::rows(1))
-            .is_ok()
-    );
+    assert!(domain.reconcile(pending, PhysicalDecision::rows(1)).is_ok());
     assert_eq!(domain.resume_state(request).unwrap().target.position(), 1);
 }
 
@@ -136,11 +132,25 @@ fn a_domain_is_made_on_a_reading_taken_after_its_loads_allocations() {
     let (domain, _bindings) = fixture(None);
     let shown = |domain: &ExecutorDomain<TestFamily>| {
         let ledgers = domain.resources.ledgers();
-        [ledgers.device().estimate().others(), ledgers.host().estimate().others()]
+        [
+            ledgers.device().estimate().others(),
+            ledgers.host().estimate().others(),
+        ]
     };
     let made = shown(&domain);
-    assert!(domain.memory.borrow().read_at_event(domain.resources.ledgers()).is_some(), "no change of ours stands beside the sample");
-    assert_eq!(shown(&domain), made, "a reading taken after the domain was made showed its ledgers more");
+    assert!(
+        domain
+            .memory
+            .borrow()
+            .read_at_event(domain.resources.ledgers())
+            .is_some(),
+        "no change of ours stands beside the sample"
+    );
+    assert_eq!(
+        shown(&domain),
+        made,
+        "a reading taken after the domain was made showed its ledgers more"
+    );
 }
 
 /// A launch is charged the host work since the flight before it finished
@@ -177,14 +187,23 @@ fn a_launch_is_charged_its_requests_host_turn_but_not_idle_time() {
     let (_, _, bindings) = step(&mut domain, bindings, first, 0);
     std::thread::sleep(gap);
     let (charged, _, bindings) = step(&mut domain, bindings, first, 1);
-    assert!(charged >= gap, "the host turn of its own request: {charged:?}");
+    assert!(
+        charged >= gap,
+        "the host turn of its own request: {charged:?}"
+    );
     std::thread::sleep(gap);
     let (other, within, bindings) = step(&mut domain, bindings, second, 0);
-    assert!(other <= within, "another request's turn: {other:?}, its step {within:?}");
+    assert!(
+        other <= within,
+        "another request's turn: {other:?}, its step {within:?}"
+    );
     std::thread::sleep(gap);
     domain.host_idle();
     let (idle, within, _) = step(&mut domain, bindings, second, 1);
-    assert!(idle <= within, "after the owner idled: {idle:?}, its step {within:?}");
+    assert!(
+        idle <= within,
+        "after the owner idled: {idle:?}, its step {within:?}"
+    );
 }
 
 /// The host's turn after a verify pass is what the regime prices a verify
@@ -200,24 +219,47 @@ fn a_verify_pass_times_the_host_turn_its_overhead_prices() {
     let (mut domain, mut bindings) = banked(backend, 4, 4);
     let request = RequestId(72);
     open(&mut domain, &mut bindings, request);
-    let step = |domain: &mut ExecutorDomain<TestFamily>, bindings: StateBindings, position: usize, verifies: bool| {
+    let step = |domain: &mut ExecutorDomain<TestFamily>,
+                bindings: StateBindings,
+                position: usize,
+                verifies: bool| {
         let mut flight = submit_reserved_target(domain, bindings, vec![forward(request, position)]);
         assert!(!flight.work.verifies, "a replay is no verify pass");
         flight.work.verifies = verifies;
         let (pending, bindings) = finish_one(domain, flight);
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
         bindings
     };
     let bindings = step(&mut domain, bindings, 0, false);
     let bindings = step(&mut domain, bindings, 1, false);
     let bank = domain.family.expert_bank().unwrap();
-    assert_eq!(domain.verify_turns.overhead(bank.regime_epoch(), bank.bank_epoch()), None, "no verify pass ran");
+    assert_eq!(
+        domain
+            .verify_turns
+            .overhead(bank.regime_epoch(), bank.bank_epoch()),
+        None,
+        "no verify pass ran"
+    );
     let bindings = step(&mut domain, bindings, 2, true);
     let bank = domain.family.expert_bank().unwrap();
-    assert_eq!(domain.verify_turns.overhead(bank.regime_epoch(), bank.bank_epoch()), None, "the turn is open until the next launch");
+    assert_eq!(
+        domain
+            .verify_turns
+            .overhead(bank.regime_epoch(), bank.bank_epoch()),
+        None,
+        "the turn is open until the next launch"
+    );
     step(&mut domain, bindings, 3, false);
     let bank = domain.family.expert_bank().unwrap();
-    assert!(domain.verify_turns.overhead(bank.regime_epoch(), bank.bank_epoch()).is_some(), "the next launch timed the verify pass's turn");
+    assert!(
+        domain
+            .verify_turns
+            .overhead(bank.regime_epoch(), bank.bank_epoch())
+            .is_some(),
+        "the next launch timed the verify pass's turn"
+    );
     if let Some(pricing) = domain.two_row_pricing().unwrap() {
         assert!(pricing.overhead.is_some());
     }
@@ -254,9 +296,17 @@ fn a_verify_pass_is_known_by_its_form() {
     let select_only = crate::batching::Demand::SELECT;
     let verify_demand = crate::batching::Demand::SELECT | crate::batching::Demand::FEATURES;
     assert!(domain.verify_pass(&pass(WorkKind::Verify, 3, select_only, None)));
-    assert_eq!(domain.verify_pass(&pass(WorkKind::Decode, 1, verify_demand, None)), domain.fronts());
+    assert_eq!(
+        domain.verify_pass(&pass(WorkKind::Decode, 1, verify_demand, None)),
+        domain.fronts()
+    );
     assert!(!domain.verify_pass(&pass(WorkKind::Decode, 1, select_only, None)));
-    assert!(!domain.verify_pass(&pass(WorkKind::Decode, 1, verify_demand, Some(crate::ChainEntry { position: 5 }))));
+    assert!(!domain.verify_pass(&pass(
+        WorkKind::Decode,
+        1,
+        verify_demand,
+        Some(crate::ChainEntry { position: 5 })
+    )));
     assert!(!domain.verify_pass(&forward(RequestId(1), 0)));
     // On non-fronting loads (e.g. DFlash2/DSpark), plain decode keeps
     // `Demand::FEATURES` enabled (`taps() == true`), so it must NOT be
@@ -293,7 +343,10 @@ fn a_launch_is_not_charged_the_owners_work_in_its_requests_host_turn() {
     let (pending, _) = finish_one(&mut domain, flight);
     let charged = pending.physical_duration();
     assert!(charged >= own, "the request's own host work: {charged:?}");
-    assert!(charged < own + owner, "the owner's work is no launch's: {charged:?}, owner {owner:?}");
+    assert!(
+        charged < own + owner,
+        "the owner's work is no launch's: {charged:?}, owner {owner:?}"
+    );
 }
 
 /// A request that stops continuing its queued step discards it, and waiting
@@ -333,9 +386,7 @@ fn a_queued_step_is_charged_from_where_its_predecessor_ends() {
     let (first, bindings) = finish_one(&mut domain, flight);
     let first_duration = first.physical_duration();
     assert_eq!(domain.queue.len(), 1, "the next chunk is queued");
-    domain
-        .reconcile(first, PhysicalDecision::rows(1))
-        .unwrap();
+    domain.reconcile(first, PhysicalDecision::rows(1)).unwrap();
     let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(request, 1)]);
     assert_eq!(
         flight.work.runnable,
@@ -366,7 +417,10 @@ fn growth_orphans_a_queued_lookahead_then_grows() {
         domain: history,
         rows: head.free_rows(history) + 1,
     }];
-    { let mut unchained = domain.unchained(&mut bindings).unwrap(); domain.provision_open(&mut unchained).unwrap(); }
+    {
+        let mut unchained = domain.unchained(&mut bindings).unwrap();
+        domain.provision_open(&mut unchained).unwrap();
+    }
     assert!(
         domain.queue.is_empty(),
         "the growing entry orphaned the lookahead"
@@ -392,14 +446,20 @@ fn drafter_work_resolves_its_requests_lookahead_before_provisioning() {
     open(&mut domain, &mut bindings, request);
     let mut bindings = queue_lookahead(&mut domain, bindings, request);
     assert!(
-        !domain.target_state(request).unwrap().blocked_tails().is_empty(),
+        !domain
+            .target_state(request)
+            .unwrap()
+            .blocked_tails()
+            .is_empty(),
         "the lookahead's rows read as another history's"
     );
     let draft = Operation::Head {
         request,
         phase: crate::HeadPhase::Generation,
         tokens: vec![crate::TokenId(1)],
-        conditioning: crate::FeatureRows::new(vec![0u8; 4].into(), 1).unwrap().into(),
+        conditioning: crate::FeatureRows::new(vec![0u8; 4].into(), 1)
+            .unwrap()
+            .into(),
         position: 1,
         proposals: Vec::new(),
         form: crate::DraftForm::Chained,
@@ -415,7 +475,13 @@ fn drafter_work_resolves_its_requests_lookahead_before_provisioning() {
         domain.queue.is_empty(),
         "drafter work resolved the lookahead"
     );
-    assert!(domain.target_state(request).unwrap().blocked_tails().is_empty());
+    assert!(
+        domain
+            .target_state(request)
+            .unwrap()
+            .blocked_tails()
+            .is_empty()
+    );
 }
 
 /// [`chained`] on the device `Automatic` prefers, priced ([`measure_load`])
@@ -475,10 +541,17 @@ fn a_prompt_chunk_opens_a_chain_its_holder_claims() {
     domain
         .reconcile(pending, PhysicalDecision::rows(1))
         .unwrap();
-    assert_eq!(domain.group_places().get(), 3, "the chain runs within its group's places");
+    assert_eq!(
+        domain.group_places().get(),
+        3,
+        "the chain runs within its group's places"
+    );
     for position in 1..3 {
         assert_eq!(domain.chain_holder(), Some(request));
-        assert!(domain.resume_state(request).is_err(), "the chain holds the state");
+        assert!(
+            domain.resume_state(request).is_err(),
+            "the chain holds the state"
+        );
         let flight = submit_claimed(&mut domain, bindings, vec![prefill(request, position)]);
         let (pending, returned) = finish_one(&mut domain, flight);
         bindings = returned;
@@ -490,9 +563,16 @@ fn a_prompt_chunk_opens_a_chain_its_holder_claims() {
     assert_eq!(domain.chain_holder(), None);
     let state = domain.resume_state(request).unwrap().target;
     let token = magnitude_state::HistoryDomainId(0);
-    assert_eq!((state.position(), state.history_ranges(token).len()), (3, 1));
+    assert_eq!(
+        (state.position(), state.history_ranges(token).len()),
+        (3, 1)
+    );
     // Once the chain ends, its group's class is freed.
-    assert_eq!(domain.group_places().get(), 1, "the chain's close frees its places");
+    assert_eq!(
+        domain.group_places().get(),
+        1,
+        "the chain's close frees its places"
+    );
     super::fixtures::shrink_settled(&mut domain, &mut bindings);
 }
 
@@ -507,24 +587,44 @@ fn an_open_during_a_chain_waits_for_its_end() {
     let (mut domain, mut bindings) = chain_fixture();
     let (holder, waiting) = (RequestId(80), RequestId(82));
     open(&mut domain, &mut bindings, holder);
-    domain.install_input(waiting, PreparedModelInput::continuation_only()).unwrap();
+    domain
+        .install_input(waiting, PreparedModelInput::continuation_only())
+        .unwrap();
     domain.plan_successors((1..3).map(|position| prefill(holder, position)).collect());
     let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(holder, 0)]);
     let (pending, mut bindings) = finish_one(&mut domain, flight);
-    domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+    domain
+        .reconcile(pending, PhysicalDecision::rows(1))
+        .unwrap();
     for position in 1..3 {
         assert_eq!(domain.chain_holder(), Some(holder));
-        assert!(domain.unchained(&mut bindings).is_none(), "the open waits while the chain is under way");
-        assert!(domain.resident(waiting).is_none(), "a waiting open holds nothing");
+        assert!(
+            domain.unchained(&mut bindings).is_none(),
+            "the open waits while the chain is under way"
+        );
+        assert!(
+            domain.resident(waiting).is_none(),
+            "a waiting open holds nothing"
+        );
         let flight = submit_claimed(&mut domain, bindings, vec![prefill(holder, position)]);
         let (pending, returned) = finish_one(&mut domain, flight);
         bindings = returned;
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
     }
     assert_eq!(domain.chain_holder(), None);
-    let unchained = domain.unchained(&mut bindings).expect("the chain ended: the queue is free");
+    let unchained = domain
+        .unchained(&mut bindings)
+        .expect("the chain ended: the queue is free");
     let rows = domain.execution.resources().target_state().context_rows as u64;
-    assert!(domain.open_state(unchained, waiting, None, rows).unwrap().is_empty(), "the open succeeds once the chain ends");
+    assert!(
+        domain
+            .open_state(unchained, waiting, None, rows)
+            .unwrap()
+            .is_empty(),
+        "the open succeeds once the chain ends"
+    );
     assert!(domain.resident(waiting).is_some());
 }
 
@@ -542,13 +642,37 @@ fn a_group_takes_the_places_its_plan_holds() {
             }
             (domain, bindings)
         };
-        assert_eq!(group_places_opened(chained_bank(true)), 3, "{backend:?}: the group holds its chunks' places");
-        assert_eq!(group_places_opened(chained_bank(false)), 3, "{backend:?}: the plan's places need no price");
-        assert_eq!(group_places_opened(banked(backend, 4, 3)), 1, "{backend:?}: a plan of one place holds no class");
+        assert_eq!(
+            group_places_opened(chained_bank(true)),
+            3,
+            "{backend:?}: the group holds its chunks' places"
+        );
+        assert_eq!(
+            group_places_opened(chained_bank(false)),
+            3,
+            "{backend:?}: the plan's places need no price"
+        );
+        assert_eq!(
+            group_places_opened(banked(backend, 4, 3)),
+            1,
+            "{backend:?}: a plan of one place holds no class"
+        );
     }
-    assert_eq!(group_places_opened(chain_load(true)), 3, "a load without a bank holds its plan's places");
-    assert_eq!(group_places_opened(chain_load(false)), 3, "the plan's places need no price");
-    assert_eq!(group_places_opened(fixture_with(None, false, false)), 1, "a plan of one place holds no class");
+    assert_eq!(
+        group_places_opened(chain_load(true)),
+        3,
+        "a load without a bank holds its plan's places"
+    );
+    assert_eq!(
+        group_places_opened(chain_load(false)),
+        3,
+        "the plan's places need no price"
+    );
+    assert_eq!(
+        group_places_opened(fixture_with(None, false, false)),
+        1,
+        "a plan of one place holds no class"
+    );
 }
 
 /// A prompt chunk's readout exports at most its final row, so the places a
@@ -562,17 +686,37 @@ fn a_groups_places_hold_what_a_prompt_chunk_exports() {
             exported_logits_rows: exported,
             ..limits(2, 3, false)
         };
-        let (mut domain, mut bindings) =
-            fixture_of(tiny_definition(), limits, None, false, platform::DeviceRequest::Automatic);
+        let (mut domain, mut bindings) = fixture_of(
+            tiny_definition(),
+            limits,
+            None,
+            false,
+            platform::DeviceRequest::Automatic,
+        );
         let operations = group_opening(&mut domain, &mut bindings);
         domain.open_group(&mut bindings, &operations).unwrap();
-        assert_eq!(domain.group_places().get(), 3, "the group holds its chain's places");
-        let floor = domain.resources.target_readout_graph(usize::MAX).committed_bytes().unwrap();
-        let places = domain.resources.target_readout_graph(1).committed_bytes().unwrap();
+        assert_eq!(
+            domain.group_places().get(),
+            3,
+            "the group holds its chain's places"
+        );
+        let floor = domain
+            .resources
+            .target_readout_graph(usize::MAX)
+            .committed_bytes()
+            .unwrap();
+        let places = domain
+            .resources
+            .target_readout_graph(1)
+            .committed_bytes()
+            .unwrap();
         (floor, places)
     };
     let ((narrow_floor, narrow_places), (wide_floor, wide_places)) = (load(1), load(2));
-    assert!(wide_floor > narrow_floor, "the floor's readout holds the widest export");
+    assert!(
+        wide_floor > narrow_floor,
+        "the floor's readout holds the widest export"
+    );
     assert_eq!(wide_places, narrow_places);
 }
 
@@ -662,22 +806,33 @@ fn a_chain_concludes_at_what_its_holder_reconciled_whatever_ends_it() {
         domain
             .reconcile(pending, PhysicalDecision::rows(1))
             .unwrap();
-        assert_eq!((domain.queue.len(), domain.chain_holder()), (2, Some(request)));
+        assert_eq!(
+            (domain.queue.len(), domain.chain_holder()),
+            (2, Some(request))
+        );
         bindings
     };
     let concluded = |domain: &mut ExecutorDomain<TestFamily>, at: usize, how: &str| {
         assert!(domain.queue.is_empty(), "{how}");
         assert_eq!(domain.chain_holder(), None, "{how}");
-        assert_eq!(domain.resume_state(request).unwrap().target.position(), at, "{how}: the holder keeps its reconciled state");
+        assert_eq!(
+            domain.resume_state(request).unwrap().target.position(),
+            at,
+            "{how}: the holder keeps its reconciled state"
+        );
     };
     // Another request's group concludes it.
     let mut bindings = held(&mut domain, bindings, 0);
-    domain.provision(&mut bindings, &[forward(RequestId(99), 1)], None).unwrap();
+    domain
+        .provision(&mut bindings, &[forward(RequestId(99), 1)], None)
+        .unwrap();
     concluded(&mut domain, 1, "another group");
     // The holder's own group that is not the queued chunk (a replay row)
     // concludes it, and provisions from where it reached.
     let mut bindings = held(&mut domain, bindings, 1);
-    domain.provision(&mut bindings, &[forward(request, 2)], None).unwrap();
+    domain
+        .provision(&mut bindings, &[forward(request, 2)], None)
+        .unwrap();
     concluded(&mut domain, 2, "the holder's other group");
     // A holder that ended concludes it.
     let bindings = held(&mut domain, bindings, 2);
@@ -712,19 +867,35 @@ fn an_aborted_chunk_concludes_its_chain_at_the_chunks_reconciled_before_it() {
                 domain.abort(pending).unwrap();
                 break returned;
             }
-            domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+            domain
+                .reconcile(pending, PhysicalDecision::rows(1))
+                .unwrap();
             flight = submit_claimed(&mut domain, returned, vec![prefill(request, position + 1)]);
             position += 1;
         };
         assert!(domain.queue.is_empty(), "chunk {aborted} aborted");
         assert_eq!(domain.chain_holder(), None, "chunk {aborted} aborted");
         let state = domain.resume_state(request).unwrap().target;
-        assert_eq!(state.position(), aborted, "chunk {aborted} aborted: the state its reconciled chunks reached");
-        assert_eq!(domain.group_places().get(), 1, "chunk {aborted} aborted: its group's class is freed");
+        assert_eq!(
+            state.position(),
+            aborted,
+            "chunk {aborted} aborted: the state its reconciled chunks reached"
+        );
+        assert_eq!(
+            domain.group_places().get(),
+            1,
+            "chunk {aborted} aborted: its group's class is freed"
+        );
         let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(request, aborted)]);
         let (pending, mut bindings) = finish_one(&mut domain, flight);
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
-        assert_eq!(domain.resume_state(request).unwrap().target.position(), aborted + 1, "chunk {aborted} aborted");
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
+        assert_eq!(
+            domain.resume_state(request).unwrap().target.position(),
+            aborted + 1,
+            "chunk {aborted} aborted"
+        );
         super::fixtures::shrink_settled(&mut domain, &mut bindings);
     }
 }
@@ -744,25 +915,41 @@ fn a_chunk_outstanding_as_its_chain_concludes_returns_its_holders_state() {
         domain.plan_successors(vec![prefill(request, 1), prefill(request, 2)]);
         let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(request, 0)]);
         let (pending, bindings) = finish_one(&mut domain, flight);
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
         let flight = submit_claimed(&mut domain, bindings, vec![prefill(request, 1)]);
         let (pending, mut bindings) = finish_one(&mut domain, flight);
         match another_group {
-            true => domain.provision(&mut bindings, &[forward(RequestId(99), 1)], None).unwrap(),
+            true => domain
+                .provision(&mut bindings, &[forward(RequestId(99), 1)], None)
+                .unwrap(),
             false => domain.conclude_chain().unwrap(),
         }
         assert!(domain.queue.is_empty(), "{how}");
         assert_eq!(domain.chain_holder(), None, "{how}");
         match aborted {
             true => domain.abort(pending).unwrap(),
-            false => domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap(),
+            false => domain
+                .reconcile(pending, PhysicalDecision::rows(1))
+                .unwrap(),
         }
         let reached = if aborted { 1 } else { 2 };
-        assert_eq!(domain.resume_state(request).unwrap().target.position(), reached, "{how}");
+        assert_eq!(
+            domain.resume_state(request).unwrap().target.position(),
+            reached,
+            "{how}"
+        );
         let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(request, reached)]);
         let (pending, mut bindings) = finish_one(&mut domain, flight);
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
-        assert_eq!(domain.resume_state(request).unwrap().target.position(), reached + 1, "{how}");
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
+        assert_eq!(
+            domain.resume_state(request).unwrap().target.position(),
+            reached + 1,
+            "{how}"
+        );
         super::fixtures::shrink_settled(&mut domain, &mut bindings);
     }
 }
@@ -805,33 +992,73 @@ fn spare_slabs_owed_wait_for_a_held_chain_and_release_once_it_ends() {
         let (pending, next) = finish_one(&mut domain, flight);
         bindings = next;
         domain
-            .reconcile(pending, PhysicalDecision { accepted_rows: 512, ahead: crate::AheadVerdict::default() })
+            .reconcile(
+                pending,
+                PhysicalDecision {
+                    accepted_rows: 512,
+                    ahead: crate::AheadVerdict::default(),
+                },
+            )
             .unwrap();
     }
     domain.close(other).unwrap();
 
     // The request opens about to write its three rows, not its context.
-    domain.install_input(request, PreparedModelInput::continuation_only()).unwrap();
-    let unchained = domain.unchained(&mut bindings).expect("no chain is under way");
-    assert!(domain.open_state(unchained, request, None, 3).unwrap().is_empty());
+    domain
+        .install_input(request, PreparedModelInput::continuation_only())
+        .unwrap();
+    let unchained = domain
+        .unchained(&mut bindings)
+        .expect("no chain is under way");
+    assert!(
+        domain
+            .open_state(unchained, request, None, 3)
+            .unwrap()
+            .is_empty()
+    );
     let backed = domain.target_store.backed_slab_bytes();
     let reserved = domain.resident(request).unwrap().claim.bytes() + domain.request_slot.bytes();
-    assert!(backed > reserved, "the closed history's slabs, {backed} bytes, exceed the {reserved} the request and the slot hold");
+    assert!(
+        backed > reserved,
+        "the closed history's slabs, {backed} bytes, exceed the {reserved} the request and the slot hold"
+    );
     domain.plan_successors(vec![prefill(request, 1), prefill(request, 2)]);
     let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(request, 0)]);
     let (pending, mut bindings) = finish_one(&mut domain, flight);
     domain
-        .reconcile(pending, PhysicalDecision { accepted_rows: 1, ahead: crate::AheadVerdict::default() })
+        .reconcile(
+            pending,
+            PhysicalDecision {
+                accepted_rows: 1,
+                ahead: crate::AheadVerdict::default(),
+            },
+        )
         .unwrap();
-    assert_eq!((domain.queue.len(), domain.chain_holder()), (2, Some(request)));
+    assert_eq!(
+        (domain.queue.len(), domain.chain_holder()),
+        (2, Some(request))
+    );
     let ledger = domain.resources.ledgers().device().clone();
-    let spare = ledger.estimate().cache_of(crate::memory::ledger::CacheKind::Spare);
-    assert!(spare > 0, "closed request's slabs must register as CacheKind::Spare");
+    let spare = ledger
+        .estimate()
+        .cache_of(crate::memory::ledger::CacheKind::Spare);
+    assert!(
+        spare > 0,
+        "closed request's slabs must register as CacheKind::Spare"
+    );
     let plan = ledger
-        .plan_relief(spare, crate::memory::ledger::Relief::CacheOnly, crate::memory::ledger::Frees::RequestState)
+        .plan_relief(
+            spare,
+            crate::memory::ledger::Relief::CacheOnly,
+            crate::memory::ledger::Frees::RequestState,
+        )
         .expect("spare cache covers relief plan");
     let _owed = ledger.change(|keeping| {
-        ledger.execute(&keeping.claims(), plan, crate::memory::ledger::ReliefBoundary::InFlight)
+        ledger.execute(
+            &keeping.claims(),
+            plan,
+            crate::memory::ledger::ReliefBoundary::InFlight,
+        )
     });
     assert!(domain.state_slabs.spare_owed() > 0);
 
@@ -841,7 +1068,10 @@ fn spare_slabs_owed_wait_for_a_held_chain_and_release_once_it_ends() {
             .unwrap(),
         super::Yielded::Nothing
     );
-    assert_eq!((domain.queue.len(), domain.chain_holder()), (2, Some(request)));
+    assert_eq!(
+        (domain.queue.len(), domain.chain_holder()),
+        (2, Some(request))
+    );
     assert!(domain.state_slabs.spare_owed() > 0);
 
     domain.conclude_chain().unwrap();
@@ -895,7 +1125,10 @@ fn open_group_yields_spare_slabs_only_when_uncached_room_is_short() {
             domain
                 .reconcile(
                     pending,
-                    PhysicalDecision { accepted_rows: 512, ahead: crate::AheadVerdict::default() },
+                    PhysicalDecision {
+                        accepted_rows: 512,
+                        ahead: crate::AheadVerdict::default(),
+                    },
                 )
                 .unwrap();
         }
@@ -903,8 +1136,15 @@ fn open_group_yields_spare_slabs_only_when_uncached_room_is_short() {
         domain
             .install_input(request, PreparedModelInput::continuation_only())
             .unwrap();
-        let unchained = domain.unchained(&mut bindings).expect("no chain is under way");
-        assert!(domain.open_state(unchained, request, None, 3).unwrap().is_empty());
+        let unchained = domain
+            .unchained(&mut bindings)
+            .expect("no chain is under way");
+        assert!(
+            domain
+                .open_state(unchained, request, None, 3)
+                .unwrap()
+                .is_empty()
+        );
         domain.plan_successors(vec![prefill(request, 1), prefill(request, 2)]);
         (domain, bindings, request)
     };
@@ -916,9 +1156,14 @@ fn open_group_yields_spare_slabs_only_when_uncached_room_is_short() {
         let ledger = domain.resources.ledgers().device().clone();
         let spare_before = ledger.estimate().cache_of(CacheKind::Spare);
         let backed_before = domain.target_store.backed_slab_bytes();
-        assert!(spare_before > 0, "closed request's slabs must register as CacheKind::Spare");
+        assert!(
+            spare_before > 0,
+            "closed request's slabs must register as CacheKind::Spare"
+        );
 
-        domain.open_group(&mut bindings, &[prefill(request, 0)]).unwrap();
+        domain
+            .open_group(&mut bindings, &[prefill(request, 0)])
+            .unwrap();
         assert_eq!(domain.group_places().get(), 3, "group opens at full width");
         assert_eq!(
             ledger.estimate().cache_of(CacheKind::Spare),
@@ -951,33 +1196,53 @@ fn open_group_yields_spare_slabs_only_when_uncached_room_is_short() {
         let est = ledger.estimate();
         let spare_before = est.cache_of(CacheKind::Spare);
         let backed_before = domain.target_store.backed_slab_bytes();
-        assert!(on_device > 0 && spare_before > 0, "test requires non-zero demand ({on_device}) and spare ({spare_before})");
+        assert!(
+            on_device > 0 && spare_before > 0,
+            "test requires non-zero demand ({on_device}) and spare ({spare_before})"
+        );
 
-        let uncached = est.free().saturating_sub(est.guarantee()).min(est.allocatable());
+        let uncached = est
+            .free()
+            .saturating_sub(est.guarantee())
+            .min(est.allocatable());
         // Leave uncached room strictly below `on_device` while keeping enough
         // total room (`keep + spare_before`) to cover 16 KiB-page macOS CPU
         // alignment overhead once `CacheKind::Spare` is synchronously yielded.
         let short = spare_before.min(on_device).div_ceil(4);
         let keep = on_device - short;
-        assert!(uncached > keep, "fixture uncached room ({uncached}) must exceed keep ({keep})");
+        assert!(
+            uncached > keep,
+            "fixture uncached room ({uncached}) must exceed keep ({keep})"
+        );
         let pin_bytes = uncached - keep;
-        let pin = ledger
-            .change(|keeping| {
-                ledger
-                    .claim_at(&keeping.claims(), None, CommittedKind::Scratch, pin_bytes)
-                    .expect("pin uncached room below on_device")
-            });
+        let pin = ledger.change(|keeping| {
+            ledger
+                .claim_at(&keeping.claims(), None, CommittedKind::Scratch, pin_bytes)
+                .expect("pin uncached room below on_device")
+        });
         ledger
-            .change(|_| pin.entry().take(&pin.entry().change(), pin_bytes, seismic::memory::Wiring::Pageable))
+            .change(|_| {
+                pin.entry().take(
+                    &pin.entry().change(),
+                    pin_bytes,
+                    seismic::memory::Wiring::Pageable,
+                )
+            })
             .expect("physically back scratch pin");
         let est_pinned = ledger.estimate();
         assert!(
-            est_pinned.free().saturating_sub(est_pinned.guarantee()).min(est_pinned.allocatable()) < on_device,
+            est_pinned
+                .free()
+                .saturating_sub(est_pinned.guarantee())
+                .min(est_pinned.allocatable())
+                < on_device,
             "pinned uncached room must be below on_device ({on_device})"
         );
         assert_eq!(est_pinned.cache_of(CacheKind::Spare), spare_before);
 
-        domain.open_group(&mut bindings, &[prefill(request, 0)]).unwrap();
+        domain
+            .open_group(&mut bindings, &[prefill(request, 0)])
+            .unwrap();
         assert_eq!(
             domain.group_places().get(),
             3,
@@ -993,7 +1258,11 @@ fn open_group_yields_spare_slabs_only_when_uncached_room_is_short() {
         );
 
         ledger.change(|_| {
-            pin.entry().freed(&pin.entry().change(), pin_bytes, seismic::memory::Wiring::Pageable);
+            pin.entry().freed(
+                &pin.entry().change(),
+                pin_bytes,
+                seismic::memory::Wiring::Pageable,
+            );
         });
         drop(pin);
     }
@@ -1041,7 +1310,10 @@ fn spare_reclaimer_preserves_live_request_reserved_slabs() {
         domain
             .reconcile(
                 pending,
-                PhysicalDecision { accepted_rows: 512, ahead: crate::AheadVerdict::default() },
+                PhysicalDecision {
+                    accepted_rows: 512,
+                    ahead: crate::AheadVerdict::default(),
+                },
             )
             .unwrap();
     }
@@ -1050,8 +1322,15 @@ fn spare_reclaimer_preserves_live_request_reserved_slabs() {
     domain
         .install_input(request, PreparedModelInput::continuation_only())
         .unwrap();
-    let unchained = domain.unchained(&mut bindings).expect("no chain is under way");
-    assert!(domain.open_state(unchained, request, None, 512).unwrap().is_empty());
+    let unchained = domain
+        .unchained(&mut bindings)
+        .expect("no chain is under way");
+    assert!(
+        domain
+            .open_state(unchained, request, None, 512)
+            .unwrap()
+            .is_empty()
+    );
 
     let step = Operation::Forward {
         request,
@@ -1066,7 +1345,9 @@ fn spare_reclaimer_preserves_live_request_reserved_slabs() {
         front: Vec::new(),
         chain: None,
     };
-    domain.provision(&mut bindings, &[step.clone()], None).unwrap();
+    domain
+        .provision(&mut bindings, &[step.clone()], None)
+        .unwrap();
     let reqs = domain.requirements(&[step]).unwrap();
     domain
         .can_reserve(&reqs)
@@ -1078,18 +1359,23 @@ fn spare_reclaimer_preserves_live_request_reserved_slabs() {
     let ledger = domain.resources.ledgers().device().clone();
     let est = ledger.estimate();
     let spare = est.cache_of(CacheKind::Spare);
-    assert!(spare > 0, "closed request's surplus slabs must register as CacheKind::Spare");
-    let uncached = est.free().saturating_sub(est.guarantee()).min(est.allocatable());
+    assert!(
+        spare > 0,
+        "closed request's surplus slabs must register as CacheKind::Spare"
+    );
+    let uncached = est
+        .free()
+        .saturating_sub(est.guarantee())
+        .min(est.allocatable());
     let ask = uncached.saturating_add(spare);
-    let _ = ledger.change(|keeping| {
-        ledger.claim_at(&keeping.claims(), None, CommittedKind::Scratch, ask)
-    });
+    let _ = ledger
+        .change(|keeping| ledger.claim_at(&keeping.claims(), None, CommittedKind::Scratch, ask));
 
     // Live request's provisioned slabs MUST still be backed (`free_rows >= 512`),
     // never wiped out to `available: 0`.
-    domain
-        .can_reserve(&reqs)
-        .expect("synchronous CacheKind::Spare reclaim must not unback live request's provisioned slabs");
+    domain.can_reserve(&reqs).expect(
+        "synchronous CacheKind::Spare reclaim must not unback live request's provisioned slabs",
+    );
 }
 
 /// When `yield_state` releases granules inside a partially-occupied
@@ -1134,26 +1420,51 @@ fn release_yielded_does_not_return_pending_when_state_pool_owed_cannot_vacate() 
         let (pending, next) = finish_one(&mut domain, flight);
         bindings = next;
         domain
-            .reconcile(pending, PhysicalDecision { accepted_rows: 512, ahead: crate::AheadVerdict::default() })
+            .reconcile(
+                pending,
+                PhysicalDecision {
+                    accepted_rows: 512,
+                    ahead: crate::AheadVerdict::default(),
+                },
+            )
             .unwrap();
     }
     domain.close(other).unwrap();
 
     // Open a lone live request occupying a granule inside the same block as
     // the closed request's spare slabs so the block cannot empty or vacate.
-    domain.install_input(request, PreparedModelInput::continuation_only()).unwrap();
-    let unchained = domain.unchained(&mut bindings).expect("no chain is under way");
-    assert!(domain.open_state(unchained, request, None, 3).unwrap().is_empty());
+    domain
+        .install_input(request, PreparedModelInput::continuation_only())
+        .unwrap();
+    let unchained = domain
+        .unchained(&mut bindings)
+        .expect("no chain is under way");
+    assert!(
+        domain
+            .open_state(unchained, request, None, 3)
+            .unwrap()
+            .is_empty()
+    );
     let ledger = domain.resources.ledgers().device().clone();
     let spare = ledger.estimate().cache_of(CacheKind::Spare);
-    assert!(spare > 0, "closed request's slabs must register as CacheKind::Spare");
+    assert!(
+        spare > 0,
+        "closed request's slabs must register as CacheKind::Spare"
+    );
     let plan = ledger
         .plan_relief(spare, Relief::CacheOnly, Frees::RequestState)
         .expect("spare cache covers relief plan");
     let _owed = ledger.change(|keeping| {
-        ledger.execute(&keeping.claims(), plan, crate::memory::ledger::ReliefBoundary::InFlight)
+        ledger.execute(
+            &keeping.claims(),
+            plan,
+            crate::memory::ledger::ReliefBoundary::InFlight,
+        )
     });
-    assert!(domain.state_slabs.spare_owed() > 0, "spare slabs must be owed");
+    assert!(
+        domain.state_slabs.spare_owed() > 0,
+        "spare slabs must be owed"
+    );
 
     let yielded = domain
         .release_yielded(&mut bindings, crate::CompletionWake::new(|| {}))
@@ -1205,20 +1516,38 @@ fn release_yielded_preserves_pipelined_successor_when_state_pool_owed_cannot_vac
     // while `state_slabs.spare_owed() > 0` models unvacatable spare debt left
     // after a prior relief pass.
     let mut bindings = queue_lookahead(&mut domain, bindings, request);
-    assert_eq!(domain.queued_steps(), 1, "pipelined step must queue its successor");
+    assert_eq!(
+        domain.queued_steps(),
+        1,
+        "pipelined step must queue its successor"
+    );
 
     let ledger = domain.resources.ledgers().device().clone();
     let granule = domain.state_pool().granule();
-    ledger.change(|_| domain.state_slabs.settle(&ledger, (granule, 0, 0, 0), (0, 0, 0, 0)));
+    ledger.change(|_| {
+        domain
+            .state_slabs
+            .settle(&ledger, (granule, 0, 0, 0), (0, 0, 0, 0))
+    });
     let spare = ledger.estimate().cache_of(CacheKind::Spare);
-    assert!(spare >= granule, "state_slabs spare entry must register as CacheKind::Spare");
+    assert!(
+        spare >= granule,
+        "state_slabs spare entry must register as CacheKind::Spare"
+    );
     let plan = ledger
         .plan_relief(spare, Relief::CacheOnly, Frees::RequestState)
         .expect("spare cache covers relief plan");
     let _owed = ledger.change(|keeping| {
-        ledger.execute(&keeping.claims(), plan, crate::memory::ledger::ReliefBoundary::InFlight)
+        ledger.execute(
+            &keeping.claims(),
+            plan,
+            crate::memory::ledger::ReliefBoundary::InFlight,
+        )
     });
-    assert!(domain.state_slabs.spare_owed() > 0, "spare slabs must be owed");
+    assert!(
+        domain.state_slabs.spare_owed() > 0,
+        "spare slabs must be owed"
+    );
     assert!(
         !domain.state_pool().can_return_freed(),
         "live slab 0 pins its block with no returnable/vacatable pool block"
@@ -1250,10 +1579,23 @@ fn queueable_pauses_decode_continuation_for_idle_class_gap() {
     let ledger = domain.resources.ledgers().device().clone();
     let idle_bytes = 64 * (1 << 20);
     let claim = ledger
-        .change(|keeping| ledger.claim_at(&keeping.claims(), None, CommittedKind::GroupClass, idle_bytes))
+        .change(|keeping| {
+            ledger.claim_at(
+                &keeping.claims(),
+                None,
+                CommittedKind::GroupClass,
+                idle_bytes,
+            )
+        })
         .expect("claim idle graph slots");
     ledger
-        .change(|_| claim.entry().take(&claim.entry().change(), idle_bytes, seismic::memory::Wiring::Pageable))
+        .change(|_| {
+            claim.entry().take(
+                &claim.entry().change(),
+                idle_bytes,
+                seismic::memory::Wiring::Pageable,
+            )
+        })
         .expect("allocate idle graph slots");
     ledger.change(|_| domain.idle_class.idle(None, [claim]));
 
@@ -1276,7 +1618,13 @@ fn queueable_pauses_decode_continuation_for_idle_class_gap() {
     domain.wants_idle_class_gap.set(true);
     assert!(
         !domain
-            .can_queue(&flight.work, &ops, queue::Behind::Continuation { operations: vec![chained_next.clone()] })
+            .can_queue(
+                &flight.work,
+                &ops,
+                queue::Behind::Continuation {
+                    operations: vec![chained_next.clone()]
+                }
+            )
             .unwrap(),
         "decode continuation must pause one step while wants_idle_class_gap is set with non-empty IdleClass"
     );
@@ -1284,7 +1632,13 @@ fn queueable_pauses_decode_continuation_for_idle_class_gap() {
     // Non-continuation `NextChunk` prefill must NOT be paused by `wants_idle_class_gap`.
     assert!(
         domain
-            .can_queue(&flight.work, &ops, queue::Behind::NextChunk { operations: vec![prefill(request, 1)] })
+            .can_queue(
+                &flight.work,
+                &ops,
+                queue::Behind::NextChunk {
+                    operations: vec![prefill(request, 1)]
+                }
+            )
             .unwrap(),
         "NextChunk prefill must still queue behind prefill"
     );
@@ -1293,18 +1647,32 @@ fn queueable_pauses_decode_continuation_for_idle_class_gap() {
     domain.wants_idle_class_gap.set(false);
     assert!(
         domain
-            .can_queue(&flight.work, &ops, queue::Behind::Continuation { operations: vec![chained_next] })
+            .can_queue(
+                &flight.work,
+                &ops,
+                queue::Behind::Continuation {
+                    operations: vec![chained_next]
+                }
+            )
             .unwrap(),
         "decode continuation must resume once wants_idle_class_gap clears"
     );
 
     let (pending, _bindings) = finish_one(&mut domain, flight);
-    domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+    domain
+        .reconcile(pending, PhysicalDecision::rows(1))
+        .unwrap();
 
     let released = domain.idle_class.release();
     for cached in &released {
         let bytes = cached.bytes();
-        ledger.change(|_| cached.entry().freed(&cached.entry().change(), bytes, seismic::memory::Wiring::Pageable));
+        ledger.change(|_| {
+            cached.entry().freed(
+                &cached.entry().change(),
+                bytes,
+                seismic::memory::Wiring::Pageable,
+            )
+        });
     }
     drop(released);
 }
@@ -1346,7 +1714,13 @@ fn yield_state_preserves_open_group_class_during_relief() {
         let (pending, next) = finish_one(&mut domain, flight);
         bindings = next;
         domain
-            .reconcile(pending, PhysicalDecision { accepted_rows: 512, ahead: crate::AheadVerdict::default() })
+            .reconcile(
+                pending,
+                PhysicalDecision {
+                    accepted_rows: 512,
+                    ahead: crate::AheadVerdict::default(),
+                },
+            )
             .unwrap();
     }
 
@@ -1354,9 +1728,18 @@ fn yield_state_preserves_open_group_class_during_relief() {
     // `other` is still live, and open its prompt group class (`group_class = Some(...)`).
     // Then close `other` so its slabs become `CacheKind::Spare` AFTER `open_group`
     // (mirroring a prompt group holding an open `group_class` when relief runs).
-    domain.install_input(request, PreparedModelInput::continuation_only()).unwrap();
-    let unchained = domain.unchained(&mut bindings).expect("no chain is under way");
-    assert!(domain.open_state(unchained, request, None, 3).unwrap().is_empty());
+    domain
+        .install_input(request, PreparedModelInput::continuation_only())
+        .unwrap();
+    let unchained = domain
+        .unchained(&mut bindings)
+        .expect("no chain is under way");
+    assert!(
+        domain
+            .open_state(unchained, request, None, 3)
+            .unwrap()
+            .is_empty()
+    );
     let prefill = Operation::Forward {
         request,
         kind: WorkKind::Prefill,
@@ -1385,18 +1768,28 @@ fn yield_state_preserves_open_group_class_during_relief() {
     };
     domain.plan_successors(vec![next_chunk]);
     domain.open_group(&mut bindings, &[prefill]).unwrap();
-    assert!(domain.group_class.is_some(), "open_group must hold active group_class");
+    assert!(
+        domain.group_class.is_some(),
+        "open_group must hold active group_class"
+    );
     domain.close(other).unwrap();
 
     // Take CacheKind::Spare via ledger relief, then invoke `release_yielded`.
     let ledger = domain.resources.ledgers().device().clone();
     let spare = ledger.estimate().cache_of(CacheKind::Spare);
-    assert!(spare > 0, "closed request's slabs must register as CacheKind::Spare");
+    assert!(
+        spare > 0,
+        "closed request's slabs must register as CacheKind::Spare"
+    );
     let plan = ledger
         .plan_relief(spare, Relief::CacheOnly, Frees::RequestState)
         .expect("spare cache covers relief plan");
     let _owed = ledger.change(|keeping| {
-        ledger.execute(&keeping.claims(), plan, crate::memory::ledger::ReliefBoundary::InFlight)
+        ledger.execute(
+            &keeping.claims(),
+            plan,
+            crate::memory::ledger::ReliefBoundary::InFlight,
+        )
     });
     assert!(domain.state_slabs.spare_owed() > 0);
 
@@ -1447,13 +1840,19 @@ fn provision_binds_unbound_head_before_opening_group_class() {
     domain.open_group(&mut bindings, &[unprimed_0]).unwrap();
     assert!(domain.group_class.is_some());
     domain.close_group().unwrap();
-    assert!(domain.idle_class.held_places().is_some(), "closed group populates IdleClass");
+    assert!(
+        domain.idle_class.held_places().is_some(),
+        "closed group populates IdleClass"
+    );
 
     // Calling `bind_component(Head)` with ample free VRAM preserves warm
     // `IdleClass` instead of unconditionally dropping it; when VRAM is tight,
     // `GraphSlotsReclaimer` reclaims `IdleClass` synchronously during import.
     domain.bind_component(ReservationLane::Head).unwrap();
-    assert!(domain.family.head_is_bound(), "head is bound after bind_component");
+    assert!(
+        domain.family.head_is_bound(),
+        "head is bound after bind_component"
+    );
     assert!(
         domain.idle_class.held_places().is_some(),
         "bind_component must preserve warm IdleClass when free VRAM suffices"
@@ -1477,7 +1876,10 @@ fn provision_binds_unbound_head_before_opening_group_class() {
     let primed_1 = make_chunk(1, None);
     domain.plan_successors(vec![primed_1]);
     domain.provision(&mut bindings, &[primed_0], None).unwrap();
-    assert!(domain.family.head_is_bound(), "provision binds required head");
+    assert!(
+        domain.family.head_is_bound(),
+        "provision binds required head"
+    );
     assert!(
         domain.group_class.is_some(),
         "open_group runs after bind_component so group_class stays open"
@@ -1489,7 +1891,10 @@ fn provision_binds_unbound_head_before_opening_group_class() {
 /// transitions to idle right before `wake_on_release` runs).
 #[test]
 fn watch_state_pool_release_keeps_releasing_slots_true_until_advanced() {
-    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
     let (mut domain, _bindings) = super::fixtures::fixture(None);
     assert!(!domain.releasing_slots());
     let woke = Arc::new(AtomicBool::new(false));
@@ -1497,7 +1902,10 @@ fn watch_state_pool_release_keeps_releasing_slots_true_until_advanced() {
     domain.watch_state_pool_release(crate::CompletionWake::new(move || {
         woke_cb.store(true, Ordering::Release);
     }));
-    assert!(woke.load(Ordering::Acquire), "idle pool fires wake_on_release immediately");
+    assert!(
+        woke.load(Ordering::Acquire),
+        "idle pool fires wake_on_release immediately"
+    );
     assert!(
         domain.releasing_slots(),
         "releasing_slots() stays true until the owner consumes completion and advances its epoch"
@@ -1506,8 +1914,14 @@ fn watch_state_pool_release_keeps_releasing_slots_true_until_advanced() {
         domain.advance_state_pool_release(),
         "advance_state_pool_release() observes the finished watch"
     );
-    assert!(!domain.releasing_slots(), "releasing_slots() clears after consumption");
-    assert!(!domain.advance_state_pool_release(), "second advance reports no new completion");
+    assert!(
+        !domain.releasing_slots(),
+        "releasing_slots() clears after consumption"
+    );
+    assert!(
+        !domain.advance_state_pool_release(),
+        "second advance reports no new completion"
+    );
 }
 
 /// A rejected chain returns every launch: the domain restores the first's
@@ -1541,15 +1955,14 @@ fn in_place_rows_reserve_without_a_free_page() {
     let (mut domain, mut bindings) = fixture(None);
     let request = RequestId(10);
     open(&mut domain, &mut bindings, request);
-    let accept =
-        |domain: &mut ExecutorDomain<TestFamily>, bindings: StateBindings, position| {
-            let flight = submit_reserved_target(domain, bindings, vec![forward(request, position)]);
-            let (pending, bindings) = finish_one(domain, flight);
-            domain
-                .reconcile(pending, PhysicalDecision::rows(1))
-                .unwrap();
-            bindings
-        };
+    let accept = |domain: &mut ExecutorDomain<TestFamily>, bindings: StateBindings, position| {
+        let flight = submit_reserved_target(domain, bindings, vec![forward(request, position)]);
+        let (pending, bindings) = finish_one(domain, flight);
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
+        bindings
+    };
     let mut bindings = accept(&mut domain, bindings, 0);
     // Hold every other page of the backed slabs with one-row histories.
     let store = domain.target_store.clone();
@@ -1603,7 +2016,13 @@ fn reservation_recomputes_row_demand_after_shared_tail_relocation() {
     domain
         .open_served(&mut bindings, copy, Some(&checkpoint))
         .unwrap();
-    assert!(!domain.target_state(copy).unwrap().blocked_tails().is_empty());
+    assert!(
+        !domain
+            .target_state(copy)
+            .unwrap()
+            .blocked_tails()
+            .is_empty()
+    );
     let operations = [forward(copy, 1)];
     let before = domain.requirements(&operations).unwrap();
     assert!(before.state_demand.iter().any(|demand| demand.rows > 0));
@@ -1643,7 +2062,13 @@ fn one_launch_advances_two_continuations_of_a_shared_tail() {
             .unwrap();
     }
     for copy in copies {
-        assert!(!domain.target_state(copy).unwrap().blocked_tails().is_empty());
+        assert!(
+            !domain
+                .target_state(copy)
+                .unwrap()
+                .blocked_tails()
+                .is_empty()
+        );
     }
     let flight = submit_reserved_target(
         &mut domain,
@@ -1733,31 +2158,55 @@ fn a_refused_tier_copy_changes_neither_its_grid_nor_its_price() {
     let (mut domain, mut bindings) = banked(backend, 4, 4);
     let prices = load_costs(domain.expert_bank_plan()).prices;
     let measures = |blocks| crate::LoadMeasures {
-        costs: Ok(crate::LoadCosts { prices: prices.clone() }),
+        costs: Ok(crate::LoadCosts {
+            prices: prices.clone(),
+        }),
         experts: Some(crate::ExpertMeasures {
             lines: crate::assessment::Priced::Measured(std::sync::Arc::from([])),
-            read: crate::assessment::Priced::Pending(crate::assessment::PendingPrices::standing(crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required))),
-            pass: crate::assessment::Priced::Pending(crate::assessment::PendingPrices::standing(crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required))),
-            tier_copy: crate::assessment::Priced::Measured(Some(crate::assessment::TierCopyCosts {
-                blocks,
-                whole_seconds: 0.001,
-                stall_share: 0.1,
-                transfer: magnitude_cost_model::ReadLine::new(1e-5, 1e-10).unwrap(),
-                back: magnitude_cost_model::ReadLine::new(1e-5, 1e-10).unwrap(),
-                concurrent_host_byte_seconds: None,
-                concurrent_dma_byte_seconds: None,
-                routed_zerocopy_byte_seconds: None,
-            })),
+            read: crate::assessment::Priced::Pending(crate::assessment::PendingPrices::standing(
+                crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required),
+            )),
+            pass: crate::assessment::Priced::Pending(crate::assessment::PendingPrices::standing(
+                crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required),
+            )),
+            tier_copy: crate::assessment::Priced::Measured(Some(
+                crate::assessment::TierCopyCosts {
+                    blocks,
+                    whole_seconds: 0.001,
+                    stall_share: 0.1,
+                    transfer: magnitude_cost_model::ReadLine::new(1e-5, 1e-10).unwrap(),
+                    back: magnitude_cost_model::ReadLine::new(1e-5, 1e-10).unwrap(),
+                    concurrent_host_byte_seconds: None,
+                    concurrent_dma_byte_seconds: None,
+                    routed_zerocopy_byte_seconds: None,
+                },
+            )),
             convert: crate::assessment::Priced::Measured(None),
         }),
     };
     domain.measure_load(measures(8), &mut bindings).unwrap();
     domain.with_family_mut(|f| f.bank.as_mut().unwrap().refuse_tier_copy = true);
-    let refused = domain.measure_load(measures(16), &mut bindings).unwrap_err();
+    let refused = domain
+        .measure_load(measures(16), &mut bindings)
+        .unwrap_err();
     assert!(matches!(refused, DomainError::Invariant(_)), "{refused}");
     let bank = domain.family.bank.as_ref().unwrap();
-    assert_eq!(bank.tier_copy.lock().unwrap().as_ref().map(|costs| costs.blocks), Some(8));
-    let kept = domain.expert_measures().unwrap().tier_copy.measured().cloned().flatten().map(|costs| costs.blocks);
+    assert_eq!(
+        bank.tier_copy
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|costs| costs.blocks),
+        Some(8)
+    );
+    let kept = domain
+        .expert_measures()
+        .unwrap()
+        .tier_copy
+        .measured()
+        .cloned()
+        .flatten()
+        .map(|costs| costs.blocks);
     assert_eq!(kept, Some(8));
 }
 
@@ -1775,7 +2224,11 @@ fn a_growth_step_reaches_the_room_or_the_saturation_and_never_past_either() {
     let slots = |to: u64| (to - 2) * 10;
     assert_eq!(target(40, 1_000, &slots), Some(40), "the saturation binds");
     assert_eq!(target(40, 109, &slots), Some(12), "the room binds");
-    assert_eq!(target(40, 110, &slots), Some(13), "a step takes all of its room");
+    assert_eq!(
+        target(40, 110, &slots),
+        Some(13),
+        "a step takes all of its room"
+    );
     assert_eq!(target(2, 1_000, &slots), None, "saturated");
     assert_eq!(target(40, 9, &slots), None, "not one slot fits");
     let granules = |to: u64| ((to - 2) * 10).div_ceil(32) * 32;
@@ -1783,7 +2236,11 @@ fn a_growth_step_reaches_the_room_or_the_saturation_and_never_past_either() {
         for saturation in 0..48 {
             for room in 0..400 {
                 let largest = (3..=saturation).filter(|&to| bytes(to) <= room).max();
-                assert_eq!(target(saturation, room, bytes), largest, "saturation {saturation}, room {room}");
+                assert_eq!(
+                    target(saturation, room, bytes),
+                    largest,
+                    "saturation {saturation}, room {room}"
+                );
             }
         }
     }
@@ -1797,9 +2254,21 @@ fn the_bank_grows_on_the_prior_before_a_decode_is_counted() {
     for backend in bank_backends() {
         let (mut domain, mut bindings) = banked(backend, 4, 1);
         measure_load(&mut domain, &mut bindings);
-        assert!(domain.family.expert_bank().unwrap().live().is_none(), "no decode counted");
-        assert_eq!(domain.grow_settled(unwatched()).unwrap(), BankStep::Begun(crate::planning::BankTier::Bank));
-        assert!(matches!(finish(&mut domain), crate::BankResized::Grown { from: 1, to: 4, .. }), "one growth to every slot the prior justifies");
+        assert!(
+            domain.family.expert_bank().unwrap().live().is_none(),
+            "no decode counted"
+        );
+        assert_eq!(
+            domain.grow_settled(unwatched()).unwrap(),
+            BankStep::Begun(crate::planning::BankTier::Bank)
+        );
+        assert!(
+            matches!(
+                finish(&mut domain),
+                crate::BankResized::Grown { from: 1, to: 4, .. }
+            ),
+            "one growth to every slot the prior justifies"
+        );
     }
 }
 
@@ -1812,11 +2281,28 @@ fn regrowth_is_one_growth() {
         let (mut domain, mut bindings) = banked(backend, 4, 4);
         // Each step's reads hit a bank of the 4 rows and no fewer.
         price_growth(&mut domain, &mut bindings, misses_at(3, 100));
-        let shrunk = domain.shrink_expert_bank_to(&mut bindings, crate::BankHolding::Experts, 1, unwatched()).unwrap();
+        let shrunk = domain
+            .shrink_expert_bank_to(&mut bindings, crate::BankHolding::Experts, 1, unwatched())
+            .unwrap();
         assert_eq!(shrunk, BankStep::Begun(crate::planning::BankTier::Bank));
-        assert!(matches!(finish(&mut domain), crate::BankResized::Shrunk { from: 4, to: 1, .. }), "one shrink");
-        assert_eq!(domain.grow_settled(unwatched()).unwrap(), BankStep::Begun(crate::planning::BankTier::Bank));
-        assert!(matches!(finish(&mut domain), crate::BankResized::Grown { from: 1, to: 4, .. }), "one growth back");
+        assert!(
+            matches!(
+                finish(&mut domain),
+                crate::BankResized::Shrunk { from: 4, to: 1, .. }
+            ),
+            "one shrink"
+        );
+        assert_eq!(
+            domain.grow_settled(unwatched()).unwrap(),
+            BankStep::Begun(crate::planning::BankTier::Bank)
+        );
+        assert!(
+            matches!(
+                finish(&mut domain),
+                crate::BankResized::Grown { from: 1, to: 4, .. }
+            ),
+            "one growth back"
+        );
     }
 }
 
@@ -1834,11 +2320,6 @@ fn finish(domain: &mut ExecutorDomain<TestFamily>) -> crate::BankResized {
     }
 }
 
-
-
-
-
-
 /// A launch's duration prices the draft width only where no expert bank
 /// resize ran across it: one with none is timed as before; one a growth
 /// began across, or submitted while that growth runs, is not, so a resize
@@ -1850,12 +2331,17 @@ fn a_launch_a_bank_resize_ran_across_is_not_timed() {
         price_growth(&mut domain, &mut bindings, misses_at(3, 100));
         let request = RequestId(90);
         open(&mut domain, &mut bindings, request);
-        let step = |domain: &mut ExecutorDomain<TestFamily>, bindings, position, during: &dyn Fn(&mut ExecutorDomain<TestFamily>)| {
+        let step = |domain: &mut ExecutorDomain<TestFamily>,
+                    bindings,
+                    position,
+                    during: &dyn Fn(&mut ExecutorDomain<TestFamily>)| {
             let flight = submit_reserved_target(domain, bindings, vec![forward(request, position)]);
             during(domain);
             let (pending, bindings) = finish_one(domain, flight);
             let timed = pending.launch_duration().is_some();
-            domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+            domain
+                .reconcile(pending, PhysicalDecision::rows(1))
+                .unwrap();
             (timed, bindings)
         };
         let quiet = |_: &mut ExecutorDomain<TestFamily>| {};
@@ -1864,13 +2350,19 @@ fn a_launch_a_bank_resize_ran_across_is_not_timed() {
         let (timed, bindings) = step(&mut domain, bindings, 1, &quiet);
         assert!(timed, "a launch nothing ran across is timed");
         let grow = |domain: &mut ExecutorDomain<TestFamily>| {
-            assert_eq!(domain.grow_settled(unwatched()).unwrap(), BankStep::Begun(crate::planning::BankTier::Bank));
+            assert_eq!(
+                domain.grow_settled(unwatched()).unwrap(),
+                BankStep::Begun(crate::planning::BankTier::Bank)
+            );
         };
         let (timed, bindings) = step(&mut domain, bindings, 2, &grow);
         assert!(!timed, "a growth began across it");
         let (timed, bindings) = step(&mut domain, bindings, 3, &quiet);
         assert!(!timed, "submitted while the growth runs");
-        assert!(matches!(finish(&mut domain), crate::BankResized::Grown { to: 4, .. }));
+        assert!(matches!(
+            finish(&mut domain),
+            crate::BankResized::Grown { to: 4, .. }
+        ));
         let (timed, _) = step(&mut domain, bindings, 4, &quiet);
         assert!(timed, "timed again once the growth finished");
     }
@@ -1894,12 +2386,16 @@ fn a_launch_says_whether_the_banks_cover_read_beside_it() {
             during(domain);
             let (pending, bindings) = finish_one(domain, flight);
             let duration = pending.launch_duration();
-            domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+            domain
+                .reconcile(pending, PhysicalDecision::rows(1))
+                .unwrap();
             (duration.map(|duration| duration.covering), bindings)
         };
         let quiet = |_: &ExecutorDomain<TestFamily>| {};
         let cover = |reading: bool| {
-            move |domain: &ExecutorDomain<TestFamily>| domain.family.bank.as_ref().unwrap().cover_reads(reading)
+            move |domain: &ExecutorDomain<TestFamily>| {
+                domain.family.bank.as_ref().unwrap().cover_reads(reading)
+            }
         };
         // The first launch records its graphs.
         let (_, bindings) = step(&mut domain, bindings, 0, &quiet);
@@ -1924,10 +2420,19 @@ fn a_growth_decided_mid_flight_joins_beside_the_running_steps() {
         let (mut domain, mut bindings) = banked(backend, 4, 2);
         price_growth(&mut domain, &mut bindings, misses_at(3, 100));
         domain.family.bank.as_ref().unwrap().running_steps(1);
-        assert_eq!(domain.grow_settled(unwatched()).unwrap(), BankStep::Begun(crate::planning::BankTier::Bank));
-        assert!(domain.advance_expert_bank(unwatched()).unwrap().is_none(), "joined while a step runs");
+        assert_eq!(
+            domain.grow_settled(unwatched()).unwrap(),
+            BankStep::Begun(crate::planning::BankTier::Bank)
+        );
+        assert!(
+            domain.advance_expert_bank(unwatched()).unwrap().is_none(),
+            "joined while a step runs"
+        );
         assert_eq!(domain.expert_bank_slots(), Some(4));
-        assert!(matches!(finish(&mut domain), crate::BankResized::Grown { to: 4, .. }));
+        assert!(matches!(
+            finish(&mut domain),
+            crate::BankResized::Grown { to: 4, .. }
+        ));
     }
 }
 
@@ -1938,14 +2443,22 @@ fn a_shrink_with_a_step_still_running_is_deferred_to_the_gap() {
     for backend in bank_backends() {
         let (mut domain, mut bindings) = banked(backend, 4, 4);
         let shrink = |domain: &mut ExecutorDomain<TestFamily>, bindings: &mut StateBindings| {
-            domain.shrink_expert_bank_to(bindings, crate::BankHolding::Experts, 3, unwatched()).unwrap()
+            domain
+                .shrink_expert_bank_to(bindings, crate::BankHolding::Experts, 3, unwatched())
+                .unwrap()
         };
         domain.family.bank.as_ref().unwrap().running_steps(1);
         assert_eq!(shrink(&mut domain, &mut bindings), BankStep::Deferred);
         assert_eq!(domain.expert_bank_slots(), Some(4));
         domain.family.bank.as_ref().unwrap().running_steps(0);
-        assert_eq!(shrink(&mut domain, &mut bindings), BankStep::Begun(crate::planning::BankTier::Bank));
-        assert!(matches!(finish(&mut domain), crate::BankResized::Shrunk { to: 3, .. }));
+        assert_eq!(
+            shrink(&mut domain, &mut bindings),
+            BankStep::Begun(crate::planning::BankTier::Bank)
+        );
+        assert!(matches!(
+            finish(&mut domain),
+            crate::BankResized::Shrunk { to: 3, .. }
+        ));
     }
 }
 
@@ -1964,17 +2477,36 @@ fn a_shrink_during_a_chain_is_deferred_to_its_end() {
         domain.plan_successors((1..4).map(|position| prefill(request, position)).collect());
         let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(request, 0)]);
         let (pending, mut bindings) = finish_one(&mut domain, flight);
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
         assert_eq!(domain.chain_holder(), Some(request), "{backend:?}");
         let shrink = |domain: &mut ExecutorDomain<TestFamily>, bindings: &mut StateBindings| {
-            domain.shrink_expert_bank_to(bindings, crate::BankHolding::Experts, 3, unwatched()).unwrap()
+            domain
+                .shrink_expert_bank_to(bindings, crate::BankHolding::Experts, 3, unwatched())
+                .unwrap()
         };
-        assert_eq!(shrink(&mut domain, &mut bindings), BankStep::Deferred, "{backend:?}");
-        assert_eq!(domain.chain_holder(), Some(request), "{backend:?}: the chain keeps its chunks");
+        assert_eq!(
+            shrink(&mut domain, &mut bindings),
+            BankStep::Deferred,
+            "{backend:?}"
+        );
+        assert_eq!(
+            domain.chain_holder(),
+            Some(request),
+            "{backend:?}: the chain keeps its chunks"
+        );
         assert_eq!(domain.expert_bank_slots(), Some(4));
         domain.conclude_chain().unwrap();
-        assert_eq!(shrink(&mut domain, &mut bindings), BankStep::Begun(crate::planning::BankTier::Bank), "{backend:?}");
-        assert!(matches!(finish(&mut domain), crate::BankResized::Shrunk { to: 3, .. }));
+        assert_eq!(
+            shrink(&mut domain, &mut bindings),
+            BankStep::Begun(crate::planning::BankTier::Bank),
+            "{backend:?}"
+        );
+        assert!(matches!(
+            finish(&mut domain),
+            crate::BankResized::Shrunk { to: 3, .. }
+        ));
     }
 }
 
@@ -2044,19 +2576,41 @@ fn a_growth_keeps_the_pipelined_lookahead() {
         domain.plan_successors(vec![prefill(request, 1)]);
         let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(request, 0)]);
         let (pending, mut bindings) = finish_one(&mut domain, flight);
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
-        assert_eq!(domain.queue.len(), 1, "with no growth, the next chunk queues");
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
+        assert_eq!(
+            domain.queue.len(),
+            1,
+            "with no growth, the next chunk queues"
+        );
         // A growth begun while that chunk runs.
         price_growth(&mut domain, &mut bindings, misses_at(3, 100));
         domain.family.bank.as_ref().unwrap().running_steps(1);
-        assert_eq!(domain.grow_settled(unwatched()).unwrap(), BankStep::Begun(crate::planning::BankTier::Bank));
+        assert_eq!(
+            domain.grow_settled(unwatched()).unwrap(),
+            BankStep::Begun(crate::planning::BankTier::Bank)
+        );
         domain.plan_successors(vec![prefill(request, 2)]);
         let flight = submit_reserved_target(&mut domain, bindings, vec![prefill(request, 1)]);
         let (pending, _) = finish_one(&mut domain, flight);
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
-        assert_eq!(domain.queue.len(), 1, "a successor queues beside a running growth");
-        assert!(matches!(finish(&mut domain), crate::BankResized::Grown { to: 4, .. }));
-        assert_eq!(domain.resume_state(request).unwrap().target.position(), 2, "the request ran on unaffected");
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
+        assert_eq!(
+            domain.queue.len(),
+            1,
+            "a successor queues beside a running growth"
+        );
+        assert!(matches!(
+            finish(&mut domain),
+            crate::BankResized::Grown { to: 4, .. }
+        ));
+        assert_eq!(
+            domain.resume_state(request).unwrap().target.position(),
+            2,
+            "the request ran on unaffected"
+        );
     }
 }
 
@@ -2071,15 +2625,27 @@ fn a_holding_update_beside_a_shrinks_release_classifies_within_the_charge() {
     for backend in bank_backends() {
         let (mut domain, mut bindings) = banked(backend, 4, 4);
         let row = bank_row(&domain);
-        let optional = seismic::Tensor::zeros(&seismic::Charges::tally(domain.domain.device()), seismic::Element::bool(), &[row]).unwrap();
+        let optional = seismic::Tensor::zeros(
+            &seismic::Charges::tally(domain.domain.device()),
+            seismic::Element::bool(),
+            &[row],
+        )
+        .unwrap();
         domain.with_family_mut(|f| f.optional = Some(optional));
-        assert_eq!(domain.shrink_expert_bank_by(&mut bindings, 1, unwatched()).unwrap(), BankStep::Begun(crate::planning::BankTier::Bank));
+        assert_eq!(
+            domain
+                .shrink_expert_bank_by(&mut bindings, 1, unwatched())
+                .unwrap(),
+            BankStep::Begun(crate::planning::BankTier::Bank)
+        );
         // The first advance installs; the release is the bank's own thread's.
         assert!(domain.advance_expert_bank(unwatched()).unwrap().is_none());
         domain.family.bank.as_ref().unwrap().release_now();
         // A claim's observation, which no holding follows.
         domain.memory.borrow_mut().refresh().unwrap();
-        assert!(matches!(finish(&mut domain), crate::BankResized::Shrunk { from: 4, to: 3, released, .. } if released == row));
+        assert!(
+            matches!(finish(&mut domain), crate::BankResized::Shrunk { from: 4, to: 3, released, .. } if released == row)
+        );
     }
 }
 
@@ -2094,10 +2660,20 @@ fn an_expert_bank_shrink_credits_what_seismic_releases() {
         let row = bank_row(&domain);
         let before = charged(&domain);
         for slots in [3, 2, 1] {
-            assert_eq!(domain.shrink_expert_bank_by(&mut bindings, 1, unwatched()).unwrap(), BankStep::Begun(crate::planning::BankTier::Bank));
-            assert!(domain.advance_expert_bank(unwatched()).unwrap().is_none(), "installed, not yet released");
             assert_eq!(
-                domain.shrink_expert_bank_by(&mut bindings, 1, unwatched()).unwrap(),
+                domain
+                    .shrink_expert_bank_by(&mut bindings, 1, unwatched())
+                    .unwrap(),
+                BankStep::Begun(crate::planning::BankTier::Bank)
+            );
+            assert!(
+                domain.advance_expert_bank(unwatched()).unwrap().is_none(),
+                "installed, not yet released"
+            );
+            assert_eq!(
+                domain
+                    .shrink_expert_bank_by(&mut bindings, 1, unwatched())
+                    .unwrap(),
                 BankStep::Running,
                 "one resize at a time"
             );
@@ -2108,14 +2684,24 @@ fn an_expert_bank_shrink_credits_what_seismic_releases() {
             let residency = domain.expert_residency().unwrap().unwrap();
             assert_eq!((residency.slots, residency.disk_bytes), (slots, 4 - slots));
         }
-        assert_eq!(domain.shrink_expert_bank_by(&mut bindings, 1, unwatched()).unwrap(), BankStep::AtLimit);
+        assert_eq!(
+            domain
+                .shrink_expert_bank_by(&mut bindings, 1, unwatched())
+                .unwrap(),
+            BankStep::AtLimit
+        );
         assert_eq!(before - charged(&domain), 3 * row);
         // A growth step, priced on the measured resident step, backs exactly
         // what it claimed, the holding following: one step to every row, where
         // the record's misses stop falling.
         price_growth(&mut domain, &mut bindings, misses_at(3, 100));
-        assert_eq!(domain.grow_settled(unwatched()).unwrap(), BankStep::Begun(crate::planning::BankTier::Bank));
-        assert!(matches!(finish(&mut domain), crate::BankResized::Grown { from: 1, to: 4, grown, .. } if grown == 3 * row));
+        assert_eq!(
+            domain.grow_settled(unwatched()).unwrap(),
+            BankStep::Begun(crate::planning::BankTier::Bank)
+        );
+        assert!(
+            matches!(finish(&mut domain), crate::BankResized::Grown { from: 1, to: 4, grown, .. } if grown == 3 * row)
+        );
         assert_eq!(domain.grow_settled(unwatched()).unwrap(), BankStep::AtLimit);
         assert_eq!(charged(&domain), before);
     }
@@ -2347,7 +2933,10 @@ fn vision_input(placements: &[(usize, &str)], count: usize) -> PreparedModelInpu
 fn an_image_encodes_its_declared_cells_and_one_launch_when_bidirectional() {
     use magnitude_family_contracts::{MediaRowAttention, Operator, VisionResize};
     let any = crate::MAX_IMAGE_CELLS;
-    assert_eq!(crate::image_cell_limit(&tiny_definition(), 2, any).unwrap(), 0);
+    assert_eq!(
+        crate::image_cell_limit(&tiny_definition(), 2, any).unwrap(),
+        0
+    );
     let mut definition = vision_definition();
     assert_eq!(crate::image_cell_limit(&definition, 2, any).unwrap(), 4);
     let vision = definition.vision.as_deref_mut().unwrap();
@@ -2378,7 +2967,12 @@ fn a_cpu_encodes_fewer_image_cells_than_a_gpu() {
     use seismic::BackendName;
     assert!(crate::CPU_IMAGE_CELLS < crate::MAX_IMAGE_CELLS);
     let mut definition = vision_definition();
-    definition.vision.as_deref_mut().unwrap().preprocessing.resize = VisionResize::PixelBounds {
+    definition
+        .vision
+        .as_deref_mut()
+        .unwrap()
+        .preprocessing
+        .resize = VisionResize::PixelBounds {
         min_pixels: 16,
         max_pixels: 1 << 30,
     };
@@ -2581,10 +3175,7 @@ fn an_image_repeated_across_turns_resumes_and_encodes_its_remaining_placement() 
             submit_reserved_target(&mut domain, bindings, vec![prefill_rows(position, tokens)]);
         let (pending, returned) = finish_one(&mut domain, flight);
         domain
-            .reconcile(
-                pending,
-                PhysicalDecision::rows(rows),
-            )
+            .reconcile(pending, PhysicalDecision::rows(rows))
             .unwrap();
         bindings = returned;
     }
@@ -2770,7 +3361,10 @@ fn publish_before_priming(
 fn deferred_priming_commits_after_target_publication_and_releases_leases() {
     let request = RequestId(93);
     let (mut domain, flight, control) = target_with_pending_priming(request);
-    let held_outputs = domain.resources.target_readout_graph(usize::MAX).available_output();
+    let held_outputs = domain
+        .resources
+        .target_readout_graph(usize::MAX)
+        .available_output();
     let (pending, mut priming) = publish_before_priming(&mut domain, flight);
     domain
         .reconcile(pending, PhysicalDecision::rows(2))
@@ -2786,7 +3380,10 @@ fn deferred_priming_commits_after_target_publication_and_releases_leases() {
         "no eviction before head completion"
     );
     assert_eq!(
-        domain.resources.target_readout_graph(usize::MAX).available_output(),
+        domain
+            .resources
+            .target_readout_graph(usize::MAX)
+            .available_output(),
         held_outputs
     );
     let woke = Arc::new(AtomicBool::new(false));
@@ -2810,11 +3407,17 @@ fn deferred_priming_commits_after_target_publication_and_releases_leases() {
     assert_eq!(checkpoint.target.position(), 2);
     assert_eq!(checkpoint.head.as_ref().unwrap().position(), 1);
     assert_eq!(
-        domain.resources.target_readout_graph(usize::MAX).available_output(),
+        domain
+            .resources
+            .target_readout_graph(usize::MAX)
+            .available_output(),
         held_outputs + 1
     );
     // The returned binding right is usable only after the second flight ends.
-    { let mut unchained = domain.unchained(&mut bindings).unwrap(); domain.provision_open(&mut unchained).unwrap(); }
+    {
+        let mut unchained = domain.unchained(&mut bindings).unwrap();
+        domain.provision_open(&mut unchained).unwrap();
+    }
     domain.close(request).unwrap();
 }
 
@@ -2848,7 +3451,11 @@ fn a_deferred_entry_commits_with_the_chain_its_chunk_opens() {
     assert_eq!(domain.chain_holder(), Some(request));
     control.resolve(Ok(()));
     let (_, mut bindings) = domain.finish_priming(priming).unwrap();
-    assert_eq!(domain.head_state(request).unwrap().position(), 1, "the entry committed with its chunk");
+    assert_eq!(
+        domain.head_state(request).unwrap().position(),
+        1,
+        "the entry committed with its chunk"
+    );
     for position in 1..3 {
         let flight = submit_claimed(&mut domain, bindings, vec![prefill(request, position)]);
         let (pending, returned) = finish_one(&mut domain, flight);
@@ -2861,7 +3468,10 @@ fn a_deferred_entry_commits_with_the_chain_its_chunk_opens() {
     let checkpoint = domain.resume_state(request).unwrap();
     assert_eq!(checkpoint.target.position(), 3);
     assert_eq!(checkpoint.head.as_ref().unwrap().position(), 1);
-    { let mut unchained = domain.unchained(&mut bindings).unwrap(); domain.provision_open(&mut unchained).unwrap(); }
+    {
+        let mut unchained = domain.unchained(&mut bindings).unwrap();
+        domain.provision_open(&mut unchained).unwrap();
+    }
     domain.close(request).unwrap();
 }
 
@@ -3176,7 +3786,12 @@ fn token_history_follows_rollback_and_fork() {
 #[test]
 fn a_forward_replaces_the_tokens_at_and_after_its_position() {
     use super::input::TokenHistory;
-    let tokens = |values: &[u32]| values.iter().map(|value| crate::TokenId(*value)).collect::<Vec<_>>();
+    let tokens = |values: &[u32]| {
+        values
+            .iter()
+            .map(|value| crate::TokenId(*value))
+            .collect::<Vec<_>>()
+    };
     let mut history = TokenHistory::default();
     history.feed(0, &tokens(&[1, 2, 3, 4])).unwrap();
     // A verification's rejected rows are fed again from the first rejected.
@@ -3223,20 +3838,28 @@ fn host_rows_from_the_token_history_equal_the_device_rows() {
     let tape = 3u64;
     let (banks, slab_banks) = (4u64, 2u64);
     let catalog = seismic::Devices::discover(&[]).unwrap();
-    let devices = [BackendName::Metal, BackendName::Cuda, BackendName::Vulkan, BackendName::Cpu]
-        .into_iter()
-        .filter(|&backend| crate::test_support::available(&catalog, backend))
-        .map(|backend| {
-            crate::test_support::open_backend(&catalog, backend)
-                .unwrap_or_else(|error| panic!("an available {backend:?} executor opens: {error}"))
-        })
-        .collect::<Vec<_>>();
+    let devices = [
+        BackendName::Metal,
+        BackendName::Cuda,
+        BackendName::Vulkan,
+        BackendName::Cpu,
+    ]
+    .into_iter()
+    .filter(|&backend| crate::test_support::available(&catalog, backend))
+    .map(|backend| {
+        crate::test_support::open_backend(&catalog, backend)
+            .unwrap_or_else(|error| panic!("an available {backend:?} executor opens: {error}"))
+    })
+    .collect::<Vec<_>>();
     let ints = |charges: &seismic::Charges, shape: &[u64], values: &[i32]| {
         Tensor::from_host(
             charges,
             Element::i32(),
             shape,
-            &values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<_>>(),
+            &values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect::<Vec<_>>(),
         )
         .unwrap()
     };
@@ -3245,11 +3868,19 @@ fn host_rows_from_the_token_history_equal_the_device_rows() {
             charges,
             Element::u64(),
             &[values.len() as u64],
-            &values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<_>>(),
+            &values
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect::<Vec<_>>(),
         )
         .unwrap()
     };
-    let tokens = |values: &[u32]| values.iter().map(|value| crate::TokenId(*value)).collect::<Vec<_>>();
+    let tokens = |values: &[u32]| {
+        values
+            .iter()
+            .map(|value| crate::TokenId(*value))
+            .collect::<Vec<_>>()
+    };
     // (position, tokens, the version read (bank, tape rows), stop, the bank
     // published, rows accepted).
     let steps: [(usize, Vec<u32>, (i32, i32), i32, i32, usize); 3] = [
@@ -3257,7 +3888,10 @@ fn host_rows_from_the_token_history_equal_the_device_rows() {
         (9, vec![22, 7, 31, 5], (1, 0), 1, 2, 2),
         (11, vec![17], (2, 1), 1, 3, 1),
     ];
-    for (device, hash) in devices.iter().flat_map(|device| [(device, &raw), (device, &mapped)]) {
+    for (device, hash) in devices
+        .iter()
+        .flat_map(|device| [(device, &raw), (device, &mapped)])
+    {
         let backend = device.backend().as_str();
         let charges = seismic::Charges::tally(device);
         let slabs = crate::experts::pooled_slabs(
@@ -3273,7 +3907,10 @@ fn host_rows_from_the_token_history_equal_the_device_rows() {
         )
         .unwrap();
         for slab in 0..banks.div_ceil(slab_banks) {
-            assert_eq!(slabs.add_slab(seismic::SlabFill::Zeroed).unwrap(), slab as usize);
+            assert_eq!(
+                slabs.add_slab(seismic::SlabFill::Zeroed).unwrap(),
+                slab as usize
+            );
             slabs
                 .region_rows(0, slab * slab_banks, slab_banks)
                 .unwrap()
@@ -3281,14 +3918,20 @@ fn host_rows_from_the_token_history_equal_the_device_rows() {
                 .unwrap();
         }
         let mut window = slabs.logical_region(0).unwrap();
-        let implementation = seismic::generated::native_implementation::<ngram_rows::Entry>(&device)
-            .unwrap()
-            .unwrap();
+        let implementation =
+            seismic::generated::native_implementation::<ngram_rows::Entry>(&device)
+                .unwrap()
+                .unwrap();
         // The statics the backend declares, of the rule's one owner.
         let statics = crate::planning::NGramRowRule::of(hash, false)
             .statics()
             .into_iter()
-            .filter(|(name, _)| implementation.statics.iter().any(|declared| declared == name))
+            .filter(|(name, _)| {
+                implementation
+                    .statics
+                    .iter()
+                    .any(|declared| declared == name)
+            })
             .fold(NativeSpecialization::new(), |statics, (name, value)| {
                 statics.with_static(name, value)
             });
@@ -3298,7 +3941,11 @@ fn host_rows_from_the_token_history_equal_the_device_rows() {
         )
         .unwrap();
         let map = hash.token_map.as_deref().unwrap_or(&[]);
-        let boundary = hash.boundary.map(|token| token as i32).into_iter().collect::<Vec<_>>();
+        let boundary = hash
+            .boundary
+            .map(|token| token as i32)
+            .into_iter()
+            .collect::<Vec<_>>();
         let mut history = super::input::TokenHistory::default();
         for (position, fed, (source, taped), stop, target, accepted) in &steps {
             let fed = tokens(fed);
@@ -3311,36 +3958,52 @@ fn host_rows_from_the_token_history_equal_the_device_rows() {
                 .rev()
                 .map(|token| u64::from(token.0))
                 .collect::<Vec<_>>();
-            let host = hash.rows(&preceding, &fed.iter().map(|token| u64::from(token.0)).collect::<Vec<_>>());
+            let host = hash.rows(
+                &preceding,
+                &fed.iter()
+                    .map(|token| u64::from(token.0))
+                    .collect::<Vec<_>>(),
+            );
             let rows = fed.len();
             let result = kernel
-                .call(&charges, ngram_rows::Args {
-                    tokens: &ints(
-                        &charges,
-                        &[rows as u64, 2],
-                        &fed.iter().flat_map(|token| [token.0 as i32, 0]).collect::<Vec<_>>(),
-                    ),
-                    multipliers: &words(&charges, &hash.multipliers),
-                    sizes: &words(&charges, &hash.sizes),
-                    offsets: &words(&charges, &hash.offsets),
-                    map: &Tensor::from_host(
-                        &charges,
-                        Element::u32(),
-                        &[map.len() as u64],
-                        &map.iter().flat_map(|id| id.to_le_bytes()).collect::<Vec<_>>(),
-                    )
-                    .unwrap(),
-                    boundary: &ints(&charges, &[boundary.len() as u64], &boundary),
-                    media_mask: &ints(&charges, &[0], &[]),
-                    segments: &ints(&charges, &[2, 2], &[0, rows as i32, rows as i32, rows as i32]),
-                    stop: &ints(&charges, &[1], &[*stop]),
-                    previous_bank: &ints(&charges, &[1], &[*source]),
-                    previous_tape: &ints(&charges, &[1], &[*taped]),
-                    following_bank: &ints(&charges, &[1], &[*target]),
-                    window: &mut window,
-                    fill: hash.fill as i32,
-                    slab_banks: slab_banks as u32,
-                })
+                .call(
+                    &charges,
+                    ngram_rows::Args {
+                        tokens: &ints(
+                            &charges,
+                            &[rows as u64, 2],
+                            &fed.iter()
+                                .flat_map(|token| [token.0 as i32, 0])
+                                .collect::<Vec<_>>(),
+                        ),
+                        multipliers: &words(&charges, &hash.multipliers),
+                        sizes: &words(&charges, &hash.sizes),
+                        offsets: &words(&charges, &hash.offsets),
+                        map: &Tensor::from_host(
+                            &charges,
+                            Element::u32(),
+                            &[map.len() as u64],
+                            &map.iter()
+                                .flat_map(|id| id.to_le_bytes())
+                                .collect::<Vec<_>>(),
+                        )
+                        .unwrap(),
+                        boundary: &ints(&charges, &[boundary.len() as u64], &boundary),
+                        media_mask: &ints(&charges, &[0], &[]),
+                        segments: &ints(
+                            &charges,
+                            &[2, 2],
+                            &[0, rows as i32, rows as i32, rows as i32],
+                        ),
+                        stop: &ints(&charges, &[1], &[*stop]),
+                        previous_bank: &ints(&charges, &[1], &[*source]),
+                        previous_tape: &ints(&charges, &[1], &[*taped]),
+                        following_bank: &ints(&charges, &[1], &[*target]),
+                        window: &mut window,
+                        fill: hash.fill as i32,
+                        slab_banks: slab_banks as u32,
+                    },
+                )
                 .unwrap()
                 .value;
             let device_rows = result
@@ -3372,14 +4035,33 @@ fn failed_table_read(name: &str) -> (std::path::PathBuf, crate::programs::Stored
         std::process::id()
     ));
     std::fs::write(&path, vec![0x11u8; (ROWS * ROW_BYTES) as usize]).unwrap();
-    let device = crate::test_support::open_backend(&seismic::Devices::discover(&[]).unwrap(), seismic::BackendName::Cpu)
-        .unwrap();
+    let device = crate::test_support::open_backend(
+        &seismic::Devices::discover(&[]).unwrap(),
+        seismic::BackendName::Cpu,
+    )
+    .unwrap();
     // The host store's pool, a granule the table's one record of 64 slots.
     let resident = seismic::Element::named("iq4g32s@rows16").unwrap();
-    let slab = seismic::SlabLayout::for_regions(64, 64, &[seismic::SlabRegion { element: resident, row_shape: vec![160] }]).unwrap();
+    let slab = seismic::SlabLayout::for_regions(
+        64,
+        64,
+        &[seismic::SlabRegion {
+            element: resident,
+            row_shape: vec![160],
+        }],
+    )
+    .unwrap();
     let granule = slab.slab_bytes.next_multiple_of(slab.slab_alignment);
-    let entry: Arc<dyn seismic::memory::Entry> = Arc::new(seismic::memory::Tally::unbounded(seismic::StoreIdentity::HostRam));
-    let pool = seismic::Pool::open(&seismic::PoolCharges::one(&device.charges_in(seismic::Contract::Shared, entry)), seismic::Contract::Shared, granule, 2 * granule).unwrap();
+    let entry: Arc<dyn seismic::memory::Entry> = Arc::new(seismic::memory::Tally::unbounded(
+        seismic::StoreIdentity::HostRam,
+    ));
+    let pool = seismic::Pool::open(
+        &seismic::PoolCharges::one(&device.charges_in(seismic::Contract::Shared, entry)),
+        seismic::Contract::Shared,
+        granule,
+        2 * granule,
+    )
+    .unwrap();
     let table = Arc::new(
         StoredTable::new(
             &seismic::Charges::tally(&device),
@@ -3388,7 +4070,11 @@ fn failed_table_read(name: &str) -> (std::path::PathBuf, crate::programs::Stored
             resident,
             ROWS,
             160,
-            crate::stored_table::StoredSlots::Whole { pool, records: 1, record_rows: 64 },
+            crate::stored_table::StoredSlots::Whole {
+                pool,
+                records: 1,
+                record_rows: 64,
+            },
             crate::planning::DirectoryForm::Hashed,
             vec![crate::stored_table::RowRange {
                 source: seismic_io::Reader::open(&path, seismic_io::CachePolicy::Uncached).unwrap(),
@@ -3408,7 +4094,11 @@ fn failed_table_read(name: &str) -> (std::path::PathBuf, crate::programs::Stored
     let step = table
         .queue(StepRows::Known(vec![vec![1], vec![3500]]))
         .unwrap();
-    assert!(step.gate.wait_signalled(step.value, std::time::Duration::from_secs(10)).unwrap());
+    assert!(
+        step.gate
+            .wait_signalled(step.value, std::time::Duration::from_secs(10))
+            .unwrap()
+    );
     // The device read the step's rows.
     step.read.reach(step.value).unwrap();
     (path, crate::programs::StoredRead::new(table, step.value))
@@ -3627,7 +4317,8 @@ fn selected_histories_follow_blocks_across_rollback() {
         assert_eq!(domain.resume_state(source).unwrap().position(), 10);
         assert_eq!(blocks(&domain, source), 2);
         // Two other rows from 10 (positions 10, 11) complete block 2 alone.
-        let flight = submit_reserved_target(&mut domain, bindings, vec![feed(source, 10, &[40, 41])]);
+        let flight =
+            submit_reserved_target(&mut domain, bindings, vec![feed(source, 10, &[40, 41])]);
         let (pending, bindings) = finish_one(&mut domain, flight);
         domain
             .reconcile(pending, PhysicalDecision::rows(2))
@@ -3648,7 +4339,11 @@ fn selected_histories_follow_blocks_across_rollback() {
         // Single decode rows continue past the dense limit, completing block 3.
         let mut bindings = bindings;
         for (position, token) in (12..16).zip(30..) {
-            let flight = submit_reserved_target(&mut domain, bindings, vec![feed(source, position, &[token])]);
+            let flight = submit_reserved_target(
+                &mut domain,
+                bindings,
+                vec![feed(source, position, &[token])],
+            );
             let (pending, returned) = finish_one(&mut domain, flight);
             domain
                 .reconcile(pending, PhysicalDecision::rows(1))
@@ -3695,7 +4390,9 @@ fn causal_heads_launch_apart_from_chained_drafts() {
         request: RequestId(request),
         phase: crate::HeadPhase::Generation,
         tokens: vec![crate::TokenId(1)],
-        conditioning: crate::FeatureRows::new(vec![0u8; 4].into(), 1).unwrap().into(),
+        conditioning: crate::FeatureRows::new(vec![0u8; 4].into(), 1)
+            .unwrap()
+            .into(),
         position: 1,
         proposals: vec![select.clone(); proposals],
         form: crate::DraftForm::Chained,
@@ -3748,7 +4445,11 @@ fn compressed_layers_bind_their_state_on(backend: seismic::BackendName, form: Co
     // The group counts below are rate 2's; at rate 1 every row is complete,
     // and from 5 rows on the pool of 2 blocks of 2 units excludes some.
     // Five prompt rows: groups 0 and 1 complete, position 4 pending.
-    let flight = submit_reserved_target(&mut domain, bindings, vec![feed(source, 0, &[1, 2, 3, 4, 5])]);
+    let flight = submit_reserved_target(
+        &mut domain,
+        bindings,
+        vec![feed(source, 0, &[1, 2, 3, 4, 5])],
+    );
     let (pending, bindings) = finish_one(&mut domain, flight);
     domain
         .reconcile(pending, PhysicalDecision::rows(5))
@@ -3788,7 +4489,10 @@ fn a_two_row_pass_projects_its_front_row() {
     let paired = Operation::Forward {
         request: RequestId(1),
         kind: WorkKind::Decode,
-        front: vec![crate::FrontRow { select: spec(11), kind: crate::FrontKind::Host(crate::GuessKind::Chained) }],
+        front: vec![crate::FrontRow {
+            select: spec(11),
+            kind: crate::FrontKind::Host(crate::GuessKind::Chained),
+        }],
         chain: Some(crate::ChainEntry { position: 10 }),
         tokens: vec![crate::TokenId(7), crate::TokenId(8)],
         position: 10,
@@ -3799,7 +4503,13 @@ fn a_two_row_pass_projects_its_front_row() {
         prime: None,
     };
     paired.validate().unwrap();
-    assert_eq!((paired.selected_rows(), projected_rows(std::slice::from_ref(&paired))), (2, 2));
+    assert_eq!(
+        (
+            paired.selected_rows(),
+            projected_rows(std::slice::from_ref(&paired))
+        ),
+        (2, 2)
+    );
 }
 
 /// A pass that ran rows ahead in an expert bank's step tells the bank its
@@ -3833,7 +4543,10 @@ fn a_reconciled_verdict_reaches_the_expert_bank_by_its_step() {
     let rows = crate::Rows::verify(vec![crate::TokenId(2)]);
     // Its exact row selects 3, rejecting the acceptable row: one row accepted.
     let verdict = crate::AheadVerdict::new(&rows, &[crate::TokenId(3), crate::TokenId(5)]);
-    let decided = |verdict: &crate::AheadVerdict| PhysicalDecision { accepted_rows: 1, ahead: verdict.clone() };
+    let decided = |verdict: &crate::AheadVerdict| PhysicalDecision {
+        accepted_rows: 1,
+        ahead: verdict.clone(),
+    };
     // The next flight runs in a step of its own, whose sequence is returned.
     let stepped = || {
         let step = crate::experts::ExpertStep::unwatched();
@@ -3851,15 +4564,29 @@ fn a_reconciled_verdict_reaches_the_expert_bank_by_its_step() {
         stepped();
         let flight = submit_reserved_target(&mut domain, bindings, vec![forward(request, 1)]);
         let (pending, bindings) = finish_one(&mut domain, flight);
-        domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(pending, PhysicalDecision::rows(1))
+            .unwrap();
         let discarded = stepped();
         let flight = submit_reserved_target(&mut domain, bindings, vec![ahead(2)]);
         let (pending, _) = finish_one(&mut domain, flight);
         domain.abort(pending).unwrap();
         let bank = domain.family.bank.as_ref().unwrap();
-        assert_eq!(*bank.decided.lock().unwrap(), [(judged, request, verdict.clone())], "{backend:?}");
-        assert_eq!(*bank.discarded.lock().unwrap(), [(discarded, request)], "{backend:?}");
-        assert_eq!(domain.resume_state(request).unwrap().target.position(), 2, "{backend:?}");
+        assert_eq!(
+            *bank.decided.lock().unwrap(),
+            [(judged, request, verdict.clone())],
+            "{backend:?}"
+        );
+        assert_eq!(
+            *bank.discarded.lock().unwrap(),
+            [(discarded, request)],
+            "{backend:?}"
+        );
+        assert_eq!(
+            domain.resume_state(request).unwrap().target.position(),
+            2,
+            "{backend:?}"
+        );
     }
     let (mut domain, mut bindings) = drafted_on(platform::DeviceRequest::Automatic);
     open(&mut domain, &mut bindings, request);
@@ -3881,7 +4608,15 @@ fn evicting_or_closing_a_request_reaches_the_expert_bank() {
         open(&mut domain, &mut bindings, closed);
         domain.release_state(&[evicted]).unwrap();
         domain.close(closed).unwrap();
-        let told = domain.family.bank.as_ref().unwrap().closed.lock().unwrap().clone();
+        let told = domain
+            .family
+            .bank
+            .as_ref()
+            .unwrap()
+            .closed
+            .lock()
+            .unwrap()
+            .clone();
         assert_eq!(told, [evicted, closed], "{backend:?}");
     }
     let (mut domain, mut bindings) = fixture(None);
@@ -3937,7 +4672,10 @@ fn memory_probe_answer_emits_memory_read_trace_for_every_answered_generation() {
             if event.metadata().target() != crate::MEMORY_TRACE {
                 return;
             }
-            let mut visitor = Visitor { message: None, generation: None };
+            let mut visitor = Visitor {
+                message: None,
+                generation: None,
+            };
             event.record(&mut visitor);
             if visitor.message.as_deref() == Some("memory read") {
                 if let Some(generation) = visitor.generation {
@@ -3960,10 +4698,19 @@ fn memory_probe_answer_emits_memory_read_trace_for_every_answered_generation() {
             Vec::new,
         ));
     });
-    let recorded: Vec<u64> = domain.answered.borrow().generations.iter().map(|(_, g)| *g).collect();
+    let recorded: Vec<u64> = domain
+        .answered
+        .borrow()
+        .generations
+        .iter()
+        .map(|(_, g)| *g)
+        .collect();
     assert!(!recorded.is_empty());
     let traced = seen.lock().unwrap().clone();
-    assert_eq!(traced, recorded, "every answered generation must have a matching memory read record");
+    assert_eq!(
+        traced, recorded,
+        "every answered generation must have a matching memory read record"
+    );
 }
 
 /// Which operations share a launch has one owner
@@ -4003,16 +4750,34 @@ fn a_chained_pass_shares_a_launch_only_with_chained_passes_within_their_rows() {
     assert!(domain.shares_launch(&[pass(1, false)], &pass(2, false)));
     assert!(!domain.shares_launch(&[pass(1, false)], &pass(2, true)));
     assert!(!domain.shares_launch(&[pass(1, true)], &pass(2, false)));
-    assert!(!domain.shares_launch(&[pass(1, false)], &pass(1, false)), "one operation a request");
+    assert!(
+        !domain.shares_launch(&[pass(1, false)], &pass(1, false)),
+        "one operation a request"
+    );
     // Each chained pass enters its one selected row.
     let rows = domain.chained_rows();
-    let chained = (0..=rows as u64).map(|id| pass(id, true)).collect::<Vec<_>>();
+    let chained = (0..=rows as u64)
+        .map(|id| pass(id, true))
+        .collect::<Vec<_>>();
     for index in 1..rows {
-        assert!(domain.shares_launch(&chained[..index], &chained[index]), "pass {index} of {rows}");
+        assert!(
+            domain.shares_launch(&chained[..index], &chained[index]),
+            "pass {index} of {rows}"
+        );
     }
-    assert!(!domain.shares_launch(&chained[..rows], &chained[rows]), "a chained launch's rows are {rows}");
-    for launch in [vec![pass(1, false), pass(2, true)], vec![pass(1, true), pass(2, false)], chained] {
-        assert!(matches!(domain.requirements(&launch), Err(DomainError::Input(_))), "{launch:?}");
+    assert!(
+        !domain.shares_launch(&chained[..rows], &chained[rows]),
+        "a chained launch's rows are {rows}"
+    );
+    for launch in [
+        vec![pass(1, false), pass(2, true)],
+        vec![pass(1, true), pass(2, false)],
+        chained,
+    ] {
+        assert!(
+            matches!(domain.requirements(&launch), Err(DomainError::Input(_))),
+            "{launch:?}"
+        );
     }
 }
 
@@ -4026,7 +4791,9 @@ fn a_chained_pass_shares_a_launch_only_with_chained_passes_within_their_rows() {
 /// bank's shed bytes and the subsequent idle boundary releases cleanly.
 #[test]
 fn in_flight_read_memory_and_running_pressure_defer_backed_reclaimer_until_idle() {
-    use crate::memory::ledger::{CacheKind, CacheReclaimer, Cached, Reclaim, ReclaimError, ReliefBoundary};
+    use crate::memory::ledger::{
+        CacheKind, CacheReclaimer, Cached, Reclaim, ReclaimError, ReliefBoundary,
+    };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct GuardedReclaimer {
@@ -4073,7 +4840,10 @@ fn in_flight_read_memory_and_running_pressure_defer_backed_reclaimer_until_idle(
     let calls = Arc::new(AtomicUsize::new(0));
 
     let extra_bank_bytes = (4 * bank_row(&domain)).min(ledger.estimate().free() / 4);
-    assert!(extra_bank_bytes > 0, "device ledger must have free room for test bank cache");
+    assert!(
+        extra_bank_bytes > 0,
+        "device ledger must have free room for test bank cache"
+    );
     let reclaimer = Arc::new(GuardedReclaimer {
         in_flight: in_flight.clone(),
         calls: calls.clone(),
@@ -4087,7 +4857,10 @@ fn in_flight_read_memory_and_running_pressure_defer_backed_reclaimer_until_idle(
     *reclaimer.piece.lock().unwrap() = Some(backed_piece);
 
     let press = super::fixtures::press(&domain);
-    let bank = domain.family.expert_bank().expect("banked fixture has an expert bank");
+    let bank = domain
+        .family
+        .expert_bank()
+        .expect("banked fixture has an expert bank");
 
     // Helper: press other programs so `budget` drops below `committed` by
     // `non_bank_cache + short_by` (`FloorShort`), forcing relief to shed
@@ -4111,10 +4884,18 @@ fn in_flight_read_memory_and_running_pressure_defer_backed_reclaimer_until_idle(
     let piece_before_1 = reclaimer.piece.lock().unwrap().as_ref().unwrap().bytes();
     press_into_bank(shed_1);
     let reading = domain
-        .read_memory(false, &std::collections::BTreeSet::new(), ReliefBoundary::InFlight)
+        .read_memory(
+            false,
+            &std::collections::BTreeSet::new(),
+            ReliefBoundary::InFlight,
+        )
         .expect("in-flight read_memory succeeds");
     assert!(matches!(reading, super::MemoryReading::Read(_)));
-    assert_eq!(calls.load(Ordering::Acquire), 0, "in-flight read_memory must not call backed reclaimer");
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "in-flight read_memory must not call backed reclaimer"
+    );
     let piece_after_1 = reclaimer.piece.lock().unwrap().as_ref().unwrap().bytes();
     assert!(
         piece_after_1 < piece_before_1,
@@ -4128,7 +4909,11 @@ fn in_flight_read_memory_and_running_pressure_defer_backed_reclaimer_until_idle(
     press_into_bank(shed_2);
     let probe = domain.memory_probe();
     let running = probe.running_pressure(bank);
-    assert_eq!(calls.load(Ordering::Acquire), 0, "running_pressure must not call backed reclaimer");
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "running_pressure must not call backed reclaimer"
+    );
     assert!(
         running.is_some_and(|p| p.bytes > 0),
         "running_pressure must report bank cache yielded logically, got {running:?}"
@@ -4142,10 +4927,17 @@ fn in_flight_read_memory_and_running_pressure_defer_backed_reclaimer_until_idle(
     // 3. Once the flight ends (Idle boundary), `read_memory(..., ReliefBoundary::Idle)`
     //    invokes the backed reclaimer cleanly and releases synchronously.
     in_flight.store(false, Ordering::Release);
-    assert!(piece_after_2 > 0, "backed piece must retain bytes for idle reclaim check");
+    assert!(
+        piece_after_2 > 0,
+        "backed piece must retain bytes for idle reclaim check"
+    );
     press_into_bank(piece_after_2.min(extra_bank_bytes / 4).max(1));
     let idle_reading = domain
-        .read_memory(false, &std::collections::BTreeSet::new(), ReliefBoundary::Idle)
+        .read_memory(
+            false,
+            &std::collections::BTreeSet::new(),
+            ReliefBoundary::Idle,
+        )
         .expect("idle read_memory succeeds");
     assert!(matches!(idle_reading, super::MemoryReading::Read(_)));
     assert!(
@@ -4165,7 +4957,12 @@ fn in_flight_read_memory_and_running_pressure_defer_backed_reclaimer_until_idle(
 /// `front` successor (`successor(1)`).
 #[test]
 fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
-    let primed_chunk = |request: RequestId, position: usize, prime_pos: usize, prime_tokens: Vec<TokenId>, boundary: bool, closing_chain: bool| {
+    let primed_chunk = |request: RequestId,
+                        position: usize,
+                        prime_pos: usize,
+                        prime_tokens: Vec<TokenId>,
+                        boundary: bool,
+                        closing_chain: bool| {
         Operation::Forward {
             request,
             kind: WorkKind::Prefill,
@@ -4220,22 +5017,34 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
         let c2 = primed_chunk(request, 2, 1, vec![TokenId(2)], true, false);
         domain.plan_successors(vec![c1.clone(), c2.clone()]);
         let flight0 = submit_reserved_target(&mut domain, bindings, vec![c0]);
-        assert_eq!(domain.queue.len(), 2, "both primed chunks must queue with admitted DeferredHead");
+        assert_eq!(
+            domain.queue.len(),
+            2,
+            "both primed chunks must queue with admitted DeferredHead"
+        );
         let (pending0, returned) = finish_one(&mut domain, flight0);
         bindings = returned;
-        domain.reconcile(pending0, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(pending0, PhysicalDecision::rows(1))
+            .unwrap();
 
         // Step-boundary memory relief between prediction and claim: pinned
         // DeferredHead slabs must survive intact and remain claimable.
         domain
-            .read_memory(false, &std::collections::BTreeSet::new(), crate::memory::ledger::ReliefBoundary::InFlight)
+            .read_memory(
+                false,
+                &std::collections::BTreeSet::new(),
+                crate::memory::ledger::ReliefBoundary::InFlight,
+            )
             .unwrap();
 
         for chunk in [c1, c2] {
             let flight = submit_claimed(&mut domain, bindings, vec![chunk]);
             let (pending, returned) = finish_one(&mut domain, flight);
             bindings = returned;
-            domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+            domain
+                .reconcile(pending, PhysicalDecision::rows(1))
+                .unwrap();
         }
         assert_eq!(domain.chain_holder(), None);
         let checkpoint = domain.resume_state(request).unwrap();
@@ -4266,15 +5075,23 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
             }
             let flight0 = submit_reserved_target(domain, bindings, vec![c0]);
             let (pending0, mut bindings) = finish_one(domain, flight0);
-            domain.reconcile(pending0, PhysicalDecision::rows(1)).unwrap();
             domain
-                .read_memory(false, &std::collections::BTreeSet::new(), crate::memory::ledger::ReliefBoundary::InFlight)
+                .reconcile(pending0, PhysicalDecision::rows(1))
+                .unwrap();
+            domain
+                .read_memory(
+                    false,
+                    &std::collections::BTreeSet::new(),
+                    crate::memory::ledger::ReliefBoundary::InFlight,
+                )
                 .unwrap();
             // `c1_closing` needs 2 head workspaces (priming + front), whereas
             // the 1-place head graph has only 1, so `claim_slots` must refuse
             // without panicking and leave the chain cleanly concludable.
             assert!(
-                domain.claim_slots(std::slice::from_ref(&c1_closing)).is_none(),
+                domain
+                    .claim_slots(std::slice::from_ref(&c1_closing))
+                    .is_none(),
                 "closing chunk requiring 2 head workspaces must not claim on a 1-slot head graph"
             );
             // Retry unpipelined: `provision` concludes the chain cleanly and
@@ -4289,7 +5106,9 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
             assert!(domain.queue.is_empty() && domain.chain_holder().is_none());
             let flight1 = submit_reserved_target(domain, bindings, vec![prefill(request, 1)]);
             let (pending1, mut bindings) = finish_one(domain, flight1);
-            domain.reconcile(pending1, PhysicalDecision::rows(1)).unwrap();
+            domain
+                .reconcile(pending1, PhysicalDecision::rows(1))
+                .unwrap();
             let checkpoint = domain.resume_state(request).unwrap();
             let (t_pos, h_pos, bytes) = (
                 checkpoint.target.position(),
@@ -4305,7 +5124,11 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
         };
         let (returned, t1, h1, b1) = run_case(&mut domain, bindings, RequestId(97), true);
         let (_returned, t2, h2, b2) = run_case(&mut domain, returned, RequestId(98), false);
-        assert_eq!((t1, h1, b1), (t2, h2, b2), "chained fallback retry must match unchained state & ledger");
+        assert_eq!(
+            (t1, h1, b1),
+            (t2, h2, b2),
+            "chained fallback retry must match unchained state & ledger"
+        );
     }
 
     // 3. Enabled-head native fixture with actual state-page shortage
@@ -4445,7 +5268,12 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
         domain.plan_successors(planned);
         let flight0 = domain
             .submit_target(bindings, std::slice::from_ref(&c0), reservation0)
-            .unwrap_or_else(|failure| panic!("c0 must not abort when closing front hits Error::Capacity: {}", failure.error()));
+            .unwrap_or_else(|failure| {
+                panic!(
+                    "c0 must not abort when closing front hits Error::Capacity: {}",
+                    failure.error()
+                )
+            });
         assert_eq!(
             domain.queue.len(),
             prefix.len(),
@@ -4454,9 +5282,13 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
         // Execute the admitted prefix `[c0, prefix...]`.
         let (pending0, returned) = finish_one(&mut domain, flight0);
         bindings = returned;
-        domain.reconcile(pending0, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(pending0, PhysicalDecision::rows(1))
+            .unwrap();
         for chunk in &prefix {
-            let reservation = domain.reserve(&mut bindings, std::slice::from_ref(chunk)).unwrap();
+            let reservation = domain
+                .reserve(&mut bindings, std::slice::from_ref(chunk))
+                .unwrap();
             let ReservedResources::Target(claim @ TargetGraphReservation::Claim(_)) =
                 reservation.into_resources()
             else {
@@ -4467,7 +5299,9 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
                 .unwrap_or_else(|failure| panic!("prefix claim failed: {}", failure.error()));
             let (pending, returned) = finish_one(&mut domain, flight);
             bindings = returned;
-            domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+            domain
+                .reconcile(pending, PhysicalDecision::rows(1))
+                .unwrap();
         }
         assert_eq!(domain.chain_holder(), None);
         assert_eq!(domain.target_state(holder).unwrap().position(), page_rows);
@@ -4490,7 +5324,9 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
         );
         let flight_close = submit_reserved_target(&mut domain, bindings, vec![closing_primed]);
         let (pending_close, mut bindings) = finish_one(&mut domain, flight_close);
-        domain.reconcile(pending_close, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(pending_close, PhysicalDecision::rows(1))
+            .unwrap();
         let chained_state = (
             domain.target_state(holder).unwrap().position(),
             domain.head_state(holder).unwrap().position(),
@@ -4509,9 +5345,25 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
         open(&mut domain, &mut bindings, reference);
         let ref_c0 = real_chunk(reference, 0, 0, Vec::new(), false, false);
         let ref_prefix: Vec<Operation> = (0..page_rows - 1)
-            .map(|i| real_chunk(reference, 1 + i, i, vec![TokenId(1 + i as u32)], false, false))
+            .map(|i| {
+                real_chunk(
+                    reference,
+                    1 + i,
+                    i,
+                    vec![TokenId(1 + i as u32)],
+                    false,
+                    false,
+                )
+            })
             .collect();
-        let ref_closing = real_chunk(reference, page_rows, page_rows - 1, vec![TokenId(100)], true, false);
+        let ref_closing = real_chunk(
+            reference,
+            page_rows,
+            page_rows - 1,
+            vec![TokenId(100)],
+            true,
+            false,
+        );
         for op in std::iter::once(ref_c0)
             .chain(ref_prefix)
             .chain(std::iter::once(ref_closing))
@@ -4519,7 +5371,9 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
             let flight = submit_reserved_target(&mut domain, bindings, vec![op]);
             let (pending, returned) = finish_one(&mut domain, flight);
             bindings = returned;
-            domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
+            domain
+                .reconcile(pending, PhysicalDecision::rows(1))
+                .unwrap();
         }
         let unchained_state = (
             domain.target_state(reference).unwrap().position(),
@@ -4554,20 +5408,31 @@ fn chained_primed_chunks_admit_deferred_head_and_survive_reclaim() {
         );
         let (rp_pending0, returned) = finish_one(&mut domain, rp_flight0);
         bindings = returned;
-        domain.reconcile(rp_pending0, PhysicalDecision::rows(1)).unwrap();
-        let reservation = domain.reserve(&mut bindings, std::slice::from_ref(&rp_closing)).unwrap();
+        domain
+            .reconcile(rp_pending0, PhysicalDecision::rows(1))
+            .unwrap();
+        let reservation = domain
+            .reserve(&mut bindings, std::slice::from_ref(&rp_closing))
+            .unwrap();
         assert!(
-            matches!(reservation.into_resources(), ReservedResources::Target(TargetGraphReservation::Claim(_))),
+            matches!(
+                reservation.into_resources(),
+                ReservedResources::Target(TargetGraphReservation::Claim(_))
+            ),
             "replanned closing_chain=true chunk must claim queued step with its front"
         );
         // Conclude the chain and execute the closing chunk unchained on this
         // non-fronting CPU fixture so state/ledger stay clean on close.
         let rp_close_exec = real_chunk(replanned, 1, 0, vec![TokenId(100)], true, false);
-        domain.provision(&mut bindings, std::slice::from_ref(&rp_close_exec), None).unwrap();
+        domain
+            .provision(&mut bindings, std::slice::from_ref(&rp_close_exec), None)
+            .unwrap();
         let rp_flight1 = submit_reserved_target(&mut domain, bindings, vec![rp_close_exec]);
         let (rp_pending1, returned) = finish_one(&mut domain, rp_flight1);
         bindings = returned;
-        domain.reconcile(rp_pending1, PhysicalDecision::rows(1)).unwrap();
+        domain
+            .reconcile(rp_pending1, PhysicalDecision::rows(1))
+            .unwrap();
         assert_eq!(domain.chain_holder(), None);
         assert_eq!(domain.target_state(replanned).unwrap().position(), 2);
         assert_eq!(domain.head_state(replanned).unwrap().position(), 1);
@@ -4632,40 +5497,67 @@ fn prefix_and_pool_state_relief_reconciles_releasing_without_shed_leak() {
         let (pending, next) = finish_one(&mut domain, flight);
         bindings = next;
         domain
-            .reconcile(pending, PhysicalDecision { accepted_rows: 512, ahead: crate::AheadVerdict::default() })
+            .reconcile(
+                pending,
+                PhysicalDecision {
+                    accepted_rows: 512,
+                    ahead: crate::AheadVerdict::default(),
+                },
+            )
             .unwrap();
     }
-    let retained_prefix = domain.resume_state(prefix_req).expect("prefix resume state");
+    let retained_prefix = domain
+        .resume_state(prefix_req)
+        .expect("prefix resume state");
     domain.close(prefix_req).unwrap();
 
     // Pin block 0 with a tiny live request so the prefix's slabs sit inside
     // a partially-occupied block that cannot vacate to the OS.
-    domain.install_input(live_req, PreparedModelInput::continuation_only()).unwrap();
+    domain
+        .install_input(live_req, PreparedModelInput::continuation_only())
+        .unwrap();
     let unchained = domain.unchained(&mut bindings).expect("unchained");
-    assert!(domain.open_state(unchained, live_req, None, 3).unwrap().is_empty());
+    assert!(
+        domain
+            .open_state(unchained, live_req, None, 3)
+            .unwrap()
+            .is_empty()
+    );
     domain.settle_state();
 
     let ledger = domain.resources.ledgers().device().clone();
     let prefix_bytes = ledger.estimate().cache_of(CacheKind::Prefix);
-    assert!(prefix_bytes > 0, "retained prefix slabs must register as CacheKind::Prefix");
+    assert!(
+        prefix_bytes > 0,
+        "retained prefix slabs must register as CacheKind::Prefix"
+    );
     domain.state_slabs.value_prefix(Value::NONE);
 
     // Also hold a concurrent `taken` releasing entry (`CacheKind::GraphSlots`)
     // to prove reconciling `PoolClass::HistoryState` preserves other entries' `taken`.
     let gs_bytes = 64 << 10;
     let gs_claim = ledger
-        .change(|keeping| ledger.claim_at(&keeping.claims(), None, CommittedKind::GroupClass, gs_bytes))
+        .change(|keeping| {
+            ledger.claim_at(&keeping.claims(), None, CommittedKind::GroupClass, gs_bytes)
+        })
         .expect("claim graph slots");
     ledger
-        .change(|_| gs_claim.entry().take(&gs_claim.entry().change(), gs_bytes, seismic::memory::Wiring::Pageable))
+        .change(|_| {
+            gs_claim.entry().take(
+                &gs_claim.entry().change(),
+                gs_bytes,
+                seismic::memory::Wiring::Pageable,
+            )
+        })
         .expect("allocate graph slots");
-    let gs_reclaimer = crate::memory::ledger::LocalReclaimer::new(|_, _| Ok(crate::memory::ledger::ReclaimOutcome::AtFloor));
+    let gs_reclaimer = crate::memory::ledger::LocalReclaimer::new(|_, _| {
+        Ok(crate::memory::ledger::ReclaimOutcome::AtFloor)
+    });
     let gs_cache = ledger.change(|_| {
         gs_claim.into_cache(
             CacheKind::GraphSlots,
-            crate::memory::ledger::Reclaim::Backed(
-                std::sync::Arc::downgrade(&gs_reclaimer) as std::sync::Weak<dyn crate::memory::ledger::CacheReclaimer>,
-            ),
+            crate::memory::ledger::Reclaim::Backed(std::sync::Arc::downgrade(&gs_reclaimer)
+                as std::sync::Weak<dyn crate::memory::ledger::CacheReclaimer>),
         )
     });
     let free_before_gs_take = ledger.estimate().free();
@@ -4684,7 +5576,11 @@ fn prefix_and_pool_state_relief_reconciles_releasing_without_shed_leak() {
         )
         .expect("prefix covers relief plan");
     let owed = ledger.change(|keeping| {
-        ledger.execute(&keeping.claims(), plan, crate::memory::ledger::ReliefBoundary::InFlight)
+        ledger.execute(
+            &keeping.claims(),
+            plan,
+            crate::memory::ledger::ReliefBoundary::InFlight,
+        )
     });
     assert!(owed.yielded > 0);
     assert!(domain.prefix_owed() > 0, "prefix must be owed after relief");
@@ -4719,8 +5615,16 @@ fn prefix_and_pool_state_relief_reconciles_releasing_without_shed_leak() {
         0,
         "PoolClass::HistoryState releasing must be reconciled to 0 (no shed leak)"
     );
-    assert_eq!(ledger.estimate().releasing(), 0, "no leaked releasing bytes");
-    assert_eq!(ledger.estimate().shed(), 0, "shed must be 0 after release_yielded");
+    assert_eq!(
+        ledger.estimate().releasing(),
+        0,
+        "no leaked releasing bytes"
+    );
+    assert_eq!(
+        ledger.estimate().shed(),
+        0,
+        "shed must be 0 after release_yielded"
+    );
     assert!(
         ledger.estimate().free() >= free_before_gs_take,
         "Estimate::free() must not shrink across prefix relief ({} < {free_before_gs_take})",
@@ -4799,7 +5703,9 @@ fn window_domain_long_prompt_steps_down_chain_places_when_tentative_slabs_exceed
     domain
         .install_input(request, PreparedModelInput::continuation_only())
         .unwrap();
-    let unchained = domain.unchained(&mut bindings).expect("no chain is under way");
+    let unchained = domain
+        .unchained(&mut bindings)
+        .expect("no chain is under way");
     domain.open_state(unchained, request, None, 8192).unwrap();
 
     let make_chunk = |position: usize| Operation::Forward {
@@ -4838,13 +5744,20 @@ fn window_domain_long_prompt_steps_down_chain_places_when_tentative_slabs_exceed
     let _pin = (free > keep_room).then(|| {
         ledger.change(|keeping| {
             ledger
-                .claim_at(&keeping.claims(), None, CommittedKind::Scratch, free - keep_room)
+                .claim_at(
+                    &keeping.claims(),
+                    None,
+                    CommittedKind::Scratch,
+                    free - keep_room,
+                )
                 .expect("pin memory to bound free room")
         })
     });
 
     // `provision()` must step `places` down below 16 and succeed cleanly!
-    domain.provision(&mut bindings, &all_chunks[..1], None).unwrap();
+    domain
+        .provision(&mut bindings, &all_chunks[..1], None)
+        .unwrap();
     let chosen_places = domain.group_places().get();
     assert!(
         chosen_places < 16,
@@ -4889,10 +5802,14 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
         history: None,
     };
 
-    let park_via_serving_heap = |domain: &mut ExecutorDomain<NativeFamily>, _bindings: &mut StateBindings| {
+    let park_via_serving_heap = |domain: &mut ExecutorDomain<NativeFamily>,
+                                 _bindings: &mut StateBindings| {
         domain.idle_optional();
         let cached = device_ledger.estimate().cache_of(CacheKind::Drafter);
-        assert!(cached > 0, "idle drafter must hold CacheKind::Drafter before eviction");
+        assert!(
+            cached > 0,
+            "idle drafter must hold CacheKind::Drafter before eviction"
+        );
         let plan = device_ledger
             .plan_relief(
                 cached,
@@ -4908,11 +5825,24 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
             )
             .expect("relief plan takes idle drafter");
         let relieved = device_ledger.change(|keeping| {
-            device_ledger.execute(&keeping.claims(), plan, crate::memory::ledger::ReliefBoundary::Idle)
+            device_ledger.execute(
+                &keeping.claims(),
+                plan,
+                crate::memory::ledger::ReliefBoundary::Idle,
+            )
         });
-        assert!(relieved.reclaimed > 0, "idle relief synchronously parks idle drafter");
-        assert!(domain.head_is_parked(), "evicted drafter must park to host RAM");
-        assert!(!domain.head_is_bound(), "parked drafter must be unbound on device");
+        assert!(
+            relieved.reclaimed > 0,
+            "idle relief synchronously parks idle drafter"
+        );
+        assert!(
+            domain.head_is_parked(),
+            "evicted drafter must park to host RAM"
+        );
+        assert!(
+            !domain.head_is_bound(),
+            "parked drafter must be unbound on device"
+        );
     };
 
     // Start bound and measure the drafter's resident device footprint.
@@ -4971,14 +5901,24 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
     assert!(device_ledger.estimate().free() < own_bytes);
 
     domain.bind_component(ReservationLane::Head).unwrap();
-    assert!(domain.head_is_bound(), "parked drafter must restore by reclaiming CacheKind::Bank");
-    assert!(!domain.head_is_parked(), "restored drafter leaves parked state");
+    assert!(
+        domain.head_is_bound(),
+        "parked drafter must restore by reclaiming CacheKind::Bank"
+    );
+    assert!(
+        !domain.head_is_parked(),
+        "restored drafter leaves parked state"
+    );
     assert_eq!(domain.parked_drafter_bytes(), 0);
     assert!(
         device_ledger.estimate().cache_of(CacheKind::Bank) < bank_bytes,
         "restore must reclaim CacheKind::Bank when free < drafter_bytes"
     );
-    assert_eq!(host_ledger.estimate().committed(), 0, "restore drops host park claim");
+    assert_eq!(
+        host_ledger.estimate().committed(),
+        0,
+        "restore drops host park claim"
+    );
     drop(pin_reclaimable);
     drop(bank_piece);
 
@@ -4993,7 +5933,12 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
     domain
         .install_input(request, PreparedModelInput::continuation_only())
         .unwrap();
-    assert!(domain.open_served(&mut bindings, request, None).unwrap().is_empty());
+    assert!(
+        domain
+            .open_served(&mut bindings, request, None)
+            .unwrap()
+            .is_empty()
+    );
 
     let small_bank = own_bytes / 4;
     let bank_piece_short = device_ledger
@@ -5004,7 +5949,10 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
     let keep_short = own_bytes / 2; // `keep_short + small_bank = 0.75 * own_bytes < own_bytes`
     let pin_short = pin_free_to(keep_short, "pin memory below drafter_bytes");
     let bank_before_provision = device_ledger.estimate().cache_of(CacheKind::Bank);
-    assert!(bank_before_provision > 0, "bank cache must remain non-empty before provision");
+    assert!(
+        bank_before_provision > 0,
+        "bank cache must remain non-empty before provision"
+    );
 
     // Attempting to provision an optional `Operation::Head` (or primed target
     // forward) must fail with `DeviceMemory` capacity WITHOUT thrashing
@@ -5034,8 +5982,14 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
         matches!(head_err, DomainError::Capacity(ref c) if c.resource == ResourceKind::DeviceMemory),
         "expected DeviceMemory capacity error, got {head_err:?}"
     );
-    assert!(domain.head_is_parked(), "refused restore must keep drafter safely parked in host RAM");
-    assert!(!domain.head_is_bound(), "drafter must remain unbound after refused restore");
+    assert!(
+        domain.head_is_parked(),
+        "refused restore must keep drafter safely parked in host RAM"
+    );
+    assert!(
+        !domain.head_is_bound(),
+        "drafter must remain unbound after refused restore"
+    );
     assert_eq!(
         device_ledger.estimate().cache_of(CacheKind::Bank),
         bank_before_provision,
@@ -5057,20 +6011,30 @@ fn parked_drafter_restore_reclaims_bank_or_preserves_parked_for_target_only_deco
         front: Vec::new(),
         chain: None,
     };
-    domain.provision(&mut bindings, std::slice::from_ref(&plain_forward), None).unwrap();
+    domain
+        .provision(&mut bindings, std::slice::from_ref(&plain_forward), None)
+        .unwrap();
     let flight = submit_reserved_target(&mut domain, bindings, vec![plain_forward]);
     let (pending, returned) = finish_one(&mut domain, flight);
     bindings = returned;
-    domain.reconcile(pending, PhysicalDecision::rows(2)).unwrap();
+    domain
+        .reconcile(pending, PhysicalDecision::rows(2))
+        .unwrap();
     assert_eq!(domain.target_state(request).unwrap().position(), 2);
-    assert!(domain.head_is_parked(), "drafter stays parked through target-only step");
+    assert!(
+        domain.head_is_parked(),
+        "drafter stays parked through target-only step"
+    );
 
     // 3. Request closes and VRAM frees up: parked drafter restores cleanly from host RAM.
     domain.close(request).unwrap();
     drop(pin_short);
     drop(bank_piece_short);
     domain.bind_component(ReservationLane::Head).unwrap();
-    assert!(domain.head_is_bound(), "drafter must restore cleanly once VRAM frees up");
+    assert!(
+        domain.head_is_bound(),
+        "drafter must restore cleanly once VRAM frees up"
+    );
     assert!(!domain.head_is_parked());
     assert_eq!(host_ledger.estimate().committed(), 0);
 
@@ -5130,7 +6094,10 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
         )
         .unwrap();
     assert!(yielded, "Trigger A yields resident drafter");
-    assert!(domain.head_is_parked(), "yielded drafter parks to host RAM on split ledgers");
+    assert!(
+        domain.head_is_parked(),
+        "yielded drafter parks to host RAM on split ledgers"
+    );
     assert!(!domain.head_is_bound());
 
     // 2. Open the re-probe window at idle (head remains parked until the next
@@ -5140,7 +6107,10 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
     }
     domain.maybe_open_drafter_reprobe_at_idle();
     assert!(!domain.drafter_is_runtime_yielded());
-    assert!(domain.head_is_parked(), "head stays parked until reprobe head op provisions");
+    assert!(
+        domain.head_is_parked(),
+        "head stays parked until reprobe head op provisions"
+    );
 
     // 3. New request runs target prefill (`Operation::Forward`), which finishes
     //    and opens `host_turn` for this request.
@@ -5148,7 +6118,12 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
     domain
         .install_input(request, PreparedModelInput::continuation_only())
         .unwrap();
-    assert!(domain.open_served(&mut bindings, request, None).unwrap().is_empty());
+    assert!(
+        domain
+            .open_served(&mut bindings, request, None)
+            .unwrap()
+            .is_empty()
+    );
     let prefill = Operation::Forward {
         request,
         kind: WorkKind::Prefill,
@@ -5162,12 +6137,19 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
         front: Vec::new(),
         chain: None,
     };
-    domain.provision(&mut bindings, std::slice::from_ref(&prefill), None).unwrap();
+    domain
+        .provision(&mut bindings, std::slice::from_ref(&prefill), None)
+        .unwrap();
     let target_flight = submit_reserved_target(&mut domain, bindings, vec![prefill]);
     let (target_pending, returned) = finish_one(&mut domain, target_flight);
     bindings = returned;
-    domain.reconcile(target_pending, PhysicalDecision::rows(2)).unwrap();
-    assert!(domain.host_turn.is_some(), "finished target flight opens host_turn");
+    domain
+        .reconcile(target_pending, PhysicalDecision::rows(2))
+        .unwrap();
+    assert!(
+        domain.host_turn.is_some(),
+        "finished target flight opens host_turn"
+    );
 
     // 4. Simulate slow work before/during parked drafter restore: `provision()`
     //    restores the parked head from host RAM (`bind_component(Head)`), which
@@ -5181,26 +6163,45 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
         request,
         phase: crate::HeadPhase::Generation,
         tokens: vec![TokenId(2)],
-        conditioning: crate::FeatureRows::new(vec![0u8; row_bytes].into(), 1).unwrap().into(),
+        conditioning: crate::FeatureRows::new(vec![0u8; row_bytes].into(), 1)
+            .unwrap()
+            .into(),
         position: 0,
         proposals: vec![greedy(1)],
         form: crate::DraftForm::Chained,
     };
-    domain.provision(&mut bindings, std::slice::from_ref(&head_op), None).unwrap();
-    assert!(domain.head_is_bound(), "provision restored parked drafter head");
+    domain
+        .provision(&mut bindings, std::slice::from_ref(&head_op), None)
+        .unwrap();
+    assert!(
+        domain.head_is_bound(),
+        "provision restored parked drafter head"
+    );
     assert!(!domain.head_is_parked());
     assert!(
         domain.component_lifecycle_epoch() > epoch_before_restore,
         "restoring parked drafter must advance component_lifecycle_epoch"
     );
-    assert!(domain.host_turn.is_none(), "bind_component must interrupt open host_turn");
+    assert!(
+        domain.host_turn.is_none(),
+        "bind_component must interrupt open host_turn"
+    );
 
-    let reserved = domain.reserve(&mut bindings, std::slice::from_ref(&head_op)).unwrap().into_resources();
+    let reserved = domain
+        .reserve(&mut bindings, std::slice::from_ref(&head_op))
+        .unwrap()
+        .into_resources();
     let crate::ReservedResources::Head(workspace, output, advances) = reserved else {
         panic!("head operation reserves head lane");
     };
     let head_flight = domain
-        .submit_head(bindings, std::slice::from_ref(&head_op), workspace, output, advances)
+        .submit_head(
+            bindings,
+            std::slice::from_ref(&head_op),
+            workspace,
+            output,
+            advances,
+        )
         .unwrap_or_else(|failure| panic!("submit_head failed: {}", failure.error()));
     let (mut head_pendings, returned) = domain.finish_head(head_flight).unwrap();
     bindings = returned;
@@ -5217,7 +6218,9 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
             launch.duration
         );
     }
-    domain.reconcile(head_pending, PhysicalDecision::rows(1)).unwrap();
+    domain
+        .reconcile(head_pending, PhysicalDecision::rows(1))
+        .unwrap();
 
     // 5. Steady-state check: with the head already bound (`needs_bind == false`),
     //    a genuine request host turn before the next head launch IS still charged.
@@ -5227,18 +6230,31 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
         request,
         phase: crate::HeadPhase::Generation,
         tokens: vec![TokenId(3)],
-        conditioning: crate::FeatureRows::new(vec![0u8; row_bytes].into(), 1).unwrap().into(),
+        conditioning: crate::FeatureRows::new(vec![0u8; row_bytes].into(), 1)
+            .unwrap()
+            .into(),
         position: 1,
         proposals: vec![greedy(2)],
         form: crate::DraftForm::Chained,
     };
-    domain.provision(&mut bindings, std::slice::from_ref(&head_op_2), None).unwrap();
-    let reserved = domain.reserve(&mut bindings, std::slice::from_ref(&head_op_2)).unwrap().into_resources();
+    domain
+        .provision(&mut bindings, std::slice::from_ref(&head_op_2), None)
+        .unwrap();
+    let reserved = domain
+        .reserve(&mut bindings, std::slice::from_ref(&head_op_2))
+        .unwrap()
+        .into_resources();
     let crate::ReservedResources::Head(workspace, output, advances) = reserved else {
         panic!("head operation reserves head lane");
     };
     let head_flight_2 = domain
-        .submit_head(bindings, std::slice::from_ref(&head_op_2), workspace, output, advances)
+        .submit_head(
+            bindings,
+            std::slice::from_ref(&head_op_2),
+            workspace,
+            output,
+            advances,
+        )
         .unwrap_or_else(|failure| panic!("second submit_head failed: {}", failure.error()));
     let (mut head_pendings_2, returned) = domain.finish_head(head_flight_2).unwrap();
     bindings = returned;
@@ -5248,14 +6264,19 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
         "steady-state bound head launch must still charge its request's host turn ({:?} < {steady_gap:?})",
         head_pending_2.physical_duration()
     );
-    domain.reconcile(head_pending_2, PhysicalDecision::rows(1)).unwrap();
+    domain
+        .reconcile(head_pending_2, PhysicalDecision::rows(1))
+        .unwrap();
 
     // 6. Synchronous ledger reclaim parking an idle drafter head (without calling
     //    `bind_component` or clearing `host_turn`) must still invalidate any open
     //    `host_turn` via `component_lifecycle_epoch`, so the next launch never
     //    charges park time.
     let epoch_before_reclaim = domain.component_lifecycle_epoch();
-    assert!(domain.host_turn.is_some(), "finished head flight opened host_turn");
+    assert!(
+        domain.host_turn.is_some(),
+        "finished head flight opened host_turn"
+    );
     std::thread::sleep(gap);
     domain
         .head_component
@@ -5277,9 +6298,16 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
         )
         .expect("relief plan takes idle drafter");
     let relieved = device_ledger.change(|keeping| {
-        device_ledger.execute(&keeping.claims(), plan, crate::memory::ledger::ReliefBoundary::Idle)
+        device_ledger.execute(
+            &keeping.claims(),
+            plan,
+            crate::memory::ledger::ReliefBoundary::Idle,
+        )
     });
-    assert!(relieved.reclaimed > 0, "synchronous reclaim parks idle drafter");
+    assert!(
+        relieved.reclaimed > 0,
+        "synchronous reclaim parks idle drafter"
+    );
     assert!(domain.head_is_parked());
     assert!(
         domain.host_turn.is_some(),
@@ -5302,7 +6330,9 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
         front: Vec::new(),
         chain: None,
     };
-    domain.provision(&mut bindings, std::slice::from_ref(&decode), None).unwrap();
+    domain
+        .provision(&mut bindings, std::slice::from_ref(&decode), None)
+        .unwrap();
     let decode_flight = submit_reserved_target(&mut domain, bindings, vec![decode]);
     let (decode_pending, returned) = finish_one(&mut domain, decode_flight);
     bindings = returned;
@@ -5311,7 +6341,9 @@ fn parked_drafter_restore_and_reclaim_never_charge_into_launch_duration() {
         "launch after synchronous drafter park must not include park gap ({:?} >= {gap:?})",
         decode_pending.physical_duration()
     );
-    domain.reconcile(decode_pending, PhysicalDecision::rows(1)).unwrap();
+    domain
+        .reconcile(decode_pending, PhysicalDecision::rows(1))
+        .unwrap();
 
     domain.close(request).unwrap();
     drop(bindings);
@@ -5330,29 +6362,30 @@ fn shares_launch_enforces_target_row_slot_selection_and_logits_bounds() {
         shaping: crate::Shaping::default(),
         history: None,
     };
-    let make_forward = |request: u64, rows: usize, selects: usize, logits: bool| Operation::Forward {
-        request: RequestId(request),
-        kind: if rows > 1 && selects <= 1 {
-            WorkKind::Prefill
-        } else {
-            WorkKind::Decode
-        },
-        tokens: vec![TokenId(1); rows],
-        position: 0,
-        conditioning: None,
-        demand: if logits {
-            crate::batching::Demand::LOGITS
-        } else if selects > 0 {
-            crate::batching::Demand::SELECT
-        } else {
-            crate::batching::Demand::NONE
-        },
-        select: vec![select.clone(); selects],
-        committed: rows,
-        prime: None,
-        front: Vec::new(),
-        chain: None,
-    };
+    let make_forward =
+        |request: u64, rows: usize, selects: usize, logits: bool| Operation::Forward {
+            request: RequestId(request),
+            kind: if rows > 1 && selects <= 1 {
+                WorkKind::Prefill
+            } else {
+                WorkKind::Decode
+            },
+            tokens: vec![TokenId(1); rows],
+            position: 0,
+            conditioning: None,
+            demand: if logits {
+                crate::batching::Demand::LOGITS
+            } else if selects > 0 {
+                crate::batching::Demand::SELECT
+            } else {
+                crate::batching::Demand::NONE
+            },
+            select: vec![select.clone(); selects],
+            committed: rows,
+            prime: None,
+            front: Vec::new(),
+            chain: None,
+        };
     let test_limits = ResourceLimits {
         max_launch_rows: 4,
         max_prefill_rows: 4,
@@ -5373,8 +6406,14 @@ fn shares_launch_enforces_target_row_slot_selection_and_logits_bounds() {
     // Row limit (4): 4 + 1 = 5 rejected; lone 5 rejected.
     assert!(domain.shares_launch(&[], &make_forward(1, 4, 0, false)));
     assert!(!domain.shares_launch(&[], &make_forward(1, 5, 0, false)));
-    assert!(!domain.shares_launch(&[make_forward(1, 4, 0, false)], &make_forward(2, 1, 0, false)));
-    assert!(domain.shares_launch(&[make_forward(1, 2, 0, false)], &make_forward(2, 2, 0, false)));
+    assert!(!domain.shares_launch(
+        &[make_forward(1, 4, 0, false)],
+        &make_forward(2, 1, 0, false)
+    ));
+    assert!(domain.shares_launch(
+        &[make_forward(1, 2, 0, false)],
+        &make_forward(2, 2, 0, false)
+    ));
 
     // Slot limit (3): 3 slots admitted, 4th rejected.
     let s1 = make_forward(1, 1, 0, false);
@@ -5410,17 +6449,18 @@ fn shares_launch_enforces_head_launch_class_bounds_for_dspark_mtp_and_injection(
         shaping: crate::Shaping::default(),
         history: None,
     };
-    let head = |request: u64, tokens: usize, proposals: usize, form: crate::DraftForm| Operation::Head {
-        request: RequestId(request),
-        phase: crate::HeadPhase::Generation,
-        tokens: vec![TokenId(1); tokens],
-        conditioning: crate::FeatureRows::new(vec![0u8; tokens * 4].into(), tokens)
-            .unwrap()
-            .into(),
-        position: 1,
-        proposals: vec![select.clone(); proposals],
-        form,
-    };
+    let head =
+        |request: u64, tokens: usize, proposals: usize, form: crate::DraftForm| Operation::Head {
+            request: RequestId(request),
+            phase: crate::HeadPhase::Generation,
+            tokens: vec![TokenId(1); tokens],
+            conditioning: crate::FeatureRows::new(vec![0u8; tokens * 4].into(), tokens)
+                .unwrap()
+                .into(),
+            position: 1,
+            proposals: vec![select.clone(); proposals],
+            form,
+        };
 
     // Exact #488 reproduction: banked DSpark with proposals = 5, block_rows(5) = 5, VERIFY_ROWS = 16.
     // slots = 1 (5 <= 16) and slots = 2 (10 <= 16) admitted; 3rd slot (row_class(3) = 4 -> 20 > 16) rejected.
@@ -5433,7 +6473,10 @@ fn shares_launch_enforces_head_launch_class_bounds_for_dspark_mtp_and_injection(
         ..limits(32, 1, false)
     };
     let (dspark, _bindings) = banked_dspark_fixture(dspark_limits, 5);
-    assert!(dspark.draft_has_bank(), "banked DSpark fixture must expose draft_has_bank");
+    assert!(
+        dspark.draft_has_bank(),
+        "banked DSpark fixture must expose draft_has_bank"
+    );
     let d1 = head(1, 1, 5, crate::DraftForm::Block);
     let d2 = head(2, 1, 5, crate::DraftForm::Block);
     let d3 = head(3, 1, 5, crate::DraftForm::Block);
@@ -5485,7 +6528,10 @@ fn shares_launch_enforces_head_launch_class_bounds_for_dspark_mtp_and_injection(
         ..limits(32, 1, false)
     };
     let (mtp, _bindings) = banked_mtp_fixture(mtp_limits, 3);
-    assert!(mtp.head_has_bank(), "banked MTP fixture must expose head_has_bank");
+    assert!(
+        mtp.head_has_bank(),
+        "banked MTP fixture must expose head_has_bank"
+    );
     // 4 slots × 4 entry tokens = 16 entry rows (<= VERIFY_ROWS = 16) admitted; adding 5th slot -> 20 entry rows (row_class = 32 > 16) rejected.
     let m1 = head(1, 4, 3, crate::DraftForm::Chained);
     let m2 = head(2, 4, 3, crate::DraftForm::Chained);
@@ -5529,7 +6575,8 @@ fn relocate_tails_handles_synchronous_prefix_eviction_during_growth() {
     );
     let history = domain.target_store.sole_history_domain().unwrap();
     let slab_rows = domain.target_store.committed_rows(history).max(1);
-    let slabs_per_block = (domain.state_pool().block_bytes() / domain.state_pool().granule().max(1)).max(1) as usize;
+    let slabs_per_block =
+        (domain.state_pool().block_bytes() / domain.state_pool().granule().max(1)).max(1) as usize;
     // Fill block 0 (except 1 row off a page boundary) for `mid`, open `turn2`
     // at `mid` while block 1 still has room, then let `turn1` fill block 1 up
     // to `context_limit == 2 * slabs_per_block * slab_rows` for `full` so
@@ -5610,11 +6657,17 @@ fn relocate_tails_handles_synchronous_prefix_eviction_during_growth() {
     // Register `full` as the sole evictable retained prefix.
     let cached = std::rc::Rc::new(std::cell::RefCell::new(Some(full)));
     let evictor_slot = cached.clone();
-    domain.register_prefix_evictor(std::rc::Rc::new(move || evictor_slot.borrow_mut().take().is_some()));
+    domain.register_prefix_evictor(std::rc::Rc::new(move || {
+        evictor_slot.borrow_mut().take().is_some()
+    }));
     domain.settle_state();
 
     assert!(
-        !domain.target_state(turn2).unwrap().blocked_tails().is_empty(),
+        !domain
+            .target_state(turn2)
+            .unwrap()
+            .blocked_tails()
+            .is_empty(),
         "precondition: Turn 2's partial last page must be blocked by retained `full`"
     );
     assert_eq!(
@@ -5672,13 +6725,22 @@ fn relocate_tails_handles_synchronous_prefix_eviction_during_growth() {
         "synchronous prefix reclaim should have evicted `full`"
     );
     assert!(
-        domain.target_state(turn2).unwrap().blocked_tails().is_empty(),
+        domain
+            .target_state(turn2)
+            .unwrap()
+            .blocked_tails()
+            .is_empty(),
         "Turn 2's tail must be unblocked after provision"
     );
     let flight = submit_reserved_target(&mut domain, bindings, next_step);
     let (pending, _bindings) = finish_one(&mut domain, flight);
-    domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
-    assert_eq!(domain.resume_state(turn2).unwrap().target.position(), mid_pos + 1);
+    domain
+        .reconcile(pending, PhysicalDecision::rows(1))
+        .unwrap();
+    assert_eq!(
+        domain.resume_state(turn2).unwrap().target.position(),
+        mid_pos + 1
+    );
 }
 
 /// Companion regression: when `full` sits inside a multi-granule state pool
@@ -5700,7 +6762,8 @@ fn relocate_tails_succeeds_when_prefix_eviction_unblocks_inside_pinned_block() {
     );
     let history = domain.target_store.sole_history_domain().unwrap();
     let slab_rows = domain.target_store.committed_rows(history).max(1);
-    let slabs_per_block = (domain.state_pool().block_bytes() / domain.state_pool().granule().max(1)).max(1) as usize;
+    let slabs_per_block =
+        (domain.state_pool().block_bytes() / domain.state_pool().granule().max(1)).max(1) as usize;
     assert!(
         slabs_per_block >= 4,
         "precondition: multi-granule state pool block required"
@@ -5782,10 +6845,18 @@ fn relocate_tails_succeeds_when_prefix_eviction_unblocks_inside_pinned_block() {
 
     let cached = std::rc::Rc::new(std::cell::RefCell::new(Some(full)));
     let evictor_slot = cached.clone();
-    domain.register_prefix_evictor(std::rc::Rc::new(move || evictor_slot.borrow_mut().take().is_some()));
+    domain.register_prefix_evictor(std::rc::Rc::new(move || {
+        evictor_slot.borrow_mut().take().is_some()
+    }));
     domain.settle_state();
 
-    assert!(!domain.target_state(turn2).unwrap().blocked_tails().is_empty());
+    assert!(
+        !domain
+            .target_state(turn2)
+            .unwrap()
+            .blocked_tails()
+            .is_empty()
+    );
     assert_eq!(domain.target_store.free_rows(history), 0);
     assert_eq!(domain.state_pool().free_granules(), 0);
     let ledger = domain.resources.ledgers().device().clone();
@@ -5795,7 +6866,10 @@ fn relocate_tails_succeeds_when_prefix_eviction_unblocks_inside_pinned_block() {
         |kind| kind != CacheKind::Prefix,
     );
     assert!(ledger.estimate().cache_of(CacheKind::Prefix) > 0);
-    assert_eq!(ledger.estimate().cache(), ledger.estimate().cache_of(CacheKind::Prefix));
+    assert_eq!(
+        ledger.estimate().cache(),
+        ledger.estimate().cache_of(CacheKind::Prefix)
+    );
     domain.state_slabs.value_prefix(Value::NONE);
 
     // Tighten budget to `held_now` (`free == 0`), matching realistic tight
@@ -5818,11 +6892,22 @@ fn relocate_tails_succeeds_when_prefix_eviction_unblocks_inside_pinned_block() {
         .provision(&mut bindings, &next_step, None)
         .expect("provision must succeed once prefix eviction unblocks turn2 inside block 0");
     assert!(cached.borrow().is_none());
-    assert!(domain.target_state(turn2).unwrap().blocked_tails().is_empty());
+    assert!(
+        domain
+            .target_state(turn2)
+            .unwrap()
+            .blocked_tails()
+            .is_empty()
+    );
     let flight = submit_reserved_target(&mut domain, bindings, next_step);
     let (pending, _bindings) = finish_one(&mut domain, flight);
-    domain.reconcile(pending, PhysicalDecision::rows(1)).unwrap();
-    assert_eq!(domain.resume_state(turn2).unwrap().target.position(), mid_pos + 1);
+    domain
+        .reconcile(pending, PhysicalDecision::rows(1))
+        .unwrap();
+    assert_eq!(
+        domain.resume_state(turn2).unwrap().target.position(),
+        mid_pos + 1
+    );
 }
 
 /// Sibling regression in `grant_state_growth`: when a fresh request needs a
@@ -5845,7 +6930,8 @@ fn grant_state_growth_reuses_slabs_freed_by_prefix_eviction_inside_pinned_block(
     );
     let history = domain.target_store.sole_history_domain().unwrap();
     let slab_rows = domain.target_store.committed_rows(history).max(1);
-    let slabs_per_block = (domain.state_pool().block_bytes() / domain.state_pool().granule().max(1)).max(1) as usize;
+    let slabs_per_block =
+        (domain.state_pool().block_bytes() / domain.state_pool().granule().max(1)).max(1) as usize;
     assert!(slabs_per_block >= 4);
 
     // Advance `turn1` to an aligned page boundary inside slab 0, open `turn2`
@@ -5907,7 +6993,12 @@ fn grant_state_growth_reuses_slabs_freed_by_prefix_eviction_inside_pinned_block(
         let unchained = domain.unchained(&mut bindings).expect("unchained");
         assert!(
             domain
-                .open_state_at(unchained, turn2, Some((&at_page, page_rows)), page_rows as u64)
+                .open_state_at(
+                    unchained,
+                    turn2,
+                    Some((&at_page, page_rows)),
+                    page_rows as u64
+                )
                 .unwrap()
                 .is_empty()
         );
@@ -5920,11 +7011,17 @@ fn grant_state_growth_reuses_slabs_freed_by_prefix_eviction_inside_pinned_block(
 
     let cached = std::rc::Rc::new(std::cell::RefCell::new(Some(full)));
     let evictor_slot = cached.clone();
-    domain.register_prefix_evictor(std::rc::Rc::new(move || evictor_slot.borrow_mut().take().is_some()));
+    domain.register_prefix_evictor(std::rc::Rc::new(move || {
+        evictor_slot.borrow_mut().take().is_some()
+    }));
     domain.settle_state();
 
     assert!(
-        domain.target_state(turn2).unwrap().blocked_tails().is_empty(),
+        domain
+            .target_state(turn2)
+            .unwrap()
+            .blocked_tails()
+            .is_empty(),
         "precondition: aligned boundary has no blocked tail"
     );
     assert_eq!(domain.target_store.free_rows(history), 0);
@@ -5936,7 +7033,10 @@ fn grant_state_growth_reuses_slabs_freed_by_prefix_eviction_inside_pinned_block(
         |kind| kind != CacheKind::Prefix,
     );
     assert!(ledger.estimate().cache_of(CacheKind::Prefix) > 0);
-    assert_eq!(ledger.estimate().cache(), ledger.estimate().cache_of(CacheKind::Prefix));
+    assert_eq!(
+        ledger.estimate().cache(),
+        ledger.estimate().cache_of(CacheKind::Prefix)
+    );
     domain.state_slabs.value_prefix(Value::NONE);
 
     let est = ledger.estimate();
@@ -6022,7 +7122,9 @@ fn settle_under_zero_bank_free_registers_prefix_and_mandatory_open_group_reclaim
     let retained = domain.resume_state(turn1).expect("retained checkpoint");
     let cached = std::rc::Rc::new(std::cell::RefCell::new(Some(retained)));
     let evictor_slot = cached.clone();
-    domain.register_prefix_evictor(std::rc::Rc::new(move || evictor_slot.borrow_mut().take().is_some()));
+    domain.register_prefix_evictor(std::rc::Rc::new(move || {
+        evictor_slot.borrow_mut().take().is_some()
+    }));
 
     // Tighten budget BEFORE closing Turn 1 so `bank_free() == 0` when
     // `domain.close(turn1)` runs `StateSlabs::settle` (matching a tight 24 GiB
@@ -6034,11 +7136,19 @@ fn settle_under_zero_bank_free_registers_prefix_and_mandatory_open_group_reclaim
     let at = std::time::Instant::now() + std::time::Duration::from_secs(10);
     ledger.read(
         ledger.sampled(at),
-        crate::memory::supply::Reading::device(budget_tight, budget_tight.saturating_sub(est_before.allocated()), NO_LAG)
-            .with_cache_reserve(reserve)
-            .with_reserve_policy(crate::memory::supply::DiscreteCacheReservePolicy::Fixed),
+        crate::memory::supply::Reading::device(
+            budget_tight,
+            budget_tight.saturating_sub(est_before.allocated()),
+            NO_LAG,
+        )
+        .with_cache_reserve(reserve)
+        .with_reserve_policy(crate::memory::supply::DiscreteCacheReservePolicy::Fixed),
     );
-    assert_eq!(ledger.estimate().bank_free(), 0, "precondition: bank_free must be 0");
+    assert_eq!(
+        ledger.estimate().bank_free(),
+        0,
+        "precondition: bank_free must be 0"
+    );
 
     // Close Turn 1 and detach any warm IdleClass, then drain genuine unreferenced
     // spare slabs so only retained prefix slabs remain in VRAM.
@@ -6092,7 +7202,12 @@ fn settle_under_zero_bank_free_registers_prefix_and_mandatory_open_group_reclaim
         .unwrap();
     {
         let unchained = domain.unchained(&mut bindings).expect("unchained");
-        assert!(domain.open_state(unchained, turn2, None, 1).unwrap().is_empty());
+        assert!(
+            domain
+                .open_state(unchained, turn2, None, 1)
+                .unwrap()
+                .is_empty()
+        );
     }
     let prefill_op = Operation::Forward {
         request: turn2,
@@ -6133,7 +7248,11 @@ fn settle_under_zero_bank_free_registers_prefix_and_mandatory_open_group_reclaim
     let at2 = std::time::Instant::now() + std::time::Duration::from_secs(20);
     ledger.read(
         ledger.sampled(at2),
-        crate::memory::supply::Reading::device(target_budget.max(est.allocated()), supply_free, NO_LAG),
+        crate::memory::supply::Reading::device(
+            target_budget.max(est.allocated()),
+            supply_free,
+            NO_LAG,
+        ),
     );
     assert!(
         ledger.estimate().free() < on_device,
@@ -6249,7 +7368,12 @@ fn fitting_prefill_rows_steps_down_to_sealed_bucket_and_upgrades_idle_arena_with
         .unwrap();
     {
         let unchained = domain.unchained(&mut bindings).expect("unchained");
-        assert!(domain.open_state(unchained, req, None, 64).unwrap().is_empty());
+        assert!(
+            domain
+                .open_state(unchained, req, None, 64)
+                .unwrap()
+                .is_empty()
+        );
     }
     set_free(200 * 1024 * 1024, 60);
     domain.open_group(&mut bindings, &[make_op(64)]).unwrap();
@@ -6263,7 +7387,11 @@ fn fitting_prefill_rows_steps_down_to_sealed_bucket_and_upgrades_idle_arena_with
     set_free(128 * 1024 * 1024 + 64 * 1024, 70);
     domain.open_group(&mut bindings, &[make_op(512)]).unwrap();
     assert_eq!(
-        domain.group_class.as_ref().expect("upgraded group_class").arena_bytes,
+        domain
+            .group_class
+            .as_ref()
+            .expect("upgraded group_class")
+            .arena_bytes,
         512 * per_row
     );
     assert_eq!(
@@ -6290,8 +7418,17 @@ fn fitting_prefill_rows_enforces_max_allocation_bytes_even_with_unlimited_room()
         crate::platform::DeviceRequest::Backend(seismic::BackendName::Cpu),
         1,
     );
-    let max_alloc = domain.domain.device().info().limits().max_allocation.bytes();
-    assert!(max_alloc < u64::MAX, "CPU max_allocation must be finite ({max_alloc})");
+    let max_alloc = domain
+        .domain
+        .device()
+        .info()
+        .limits()
+        .max_allocation
+        .bytes();
+    assert!(
+        max_alloc < u64::MAX,
+        "CPU max_allocation must be finite ({max_alloc})"
+    );
 
     // 512 * per_row <= max_alloc < 576 * per_row (next row_class above 512).
     let per_row_512 = max_alloc / 550;
@@ -7190,4 +8327,311 @@ fn grant_state_growth_shortfall_reports_request_state_for_peer_preemption() {
         "expected relief plan to preempt req2, got {:?}",
         plan.preempt()
     );
+/// A CPU encodes one prepared audio clip through the real native audio graph:
+/// the request opens an `EncodeAudio` operation, the audio component binds on
+/// first use, and the published features are the clip's pooled 10 x 128 rows.
+#[test]
+fn an_audio_clip_encodes_through_the_native_audio_graph() {
+    use magnitude_artifacts::{
+        BoundaryRule, InputLayout, InputSpan,
+        media::{DType, PreparedTensor},
+    };
+    use magnitude_family_contracts::{
+        AudioContextMeta, PreparedAudioInput, TokenPlan, audio_clip_identity,
+    };
+
+    let (directory, definition, mut domain, mut bindings) =
+        crate::domain::fixtures::loaded::drafted_with_audio("audio-encode-native");
+    let meta = AudioContextMeta::new(0, 0, None).unwrap();
+    let mel_value =
+        |channel: usize, frame: usize| (((channel * 7 + frame * 3) % 11) as f32) * 0.0625 - 0.3125;
+    let mut mel_bytes = Vec::with_capacity(4 * 104 * 4);
+    for channel in 0..4 {
+        for frame in 0..104 {
+            mel_bytes.extend_from_slice(&mel_value(channel, frame).to_le_bytes());
+        }
+    }
+    let mel = PreparedTensor::new("mel".into(), DType::F32, vec![4, 104], mel_bytes).unwrap();
+    let identity = audio_clip_identity("test-processor", &mel, 104, 0, &meta);
+    let clip = PreparedAudioInput::new(&definition, mel, 104, 0, meta).unwrap();
+    let rows = definition.audio.as_ref().unwrap().output_rows(104).unwrap();
+    assert_eq!(rows, 10);
+    let count = rows;
+    let tokens = vec![crate::TokenId(1); count];
+    let span = InputSpan {
+        start: 0,
+        end: count,
+        identity: identity.clone(),
+        boundaries: BoundaryRule::Causal,
+        language_history: true,
+    };
+    let input = PreparedModelInput::new_with_audio(
+        &definition,
+        TokenPlan::new(tokens, InputLayout::new(count, vec![span]).unwrap()).unwrap(),
+        (0..count as i32).map(|position| [position; 3]).collect(),
+        count,
+        (0..=count).collect(),
+        BTreeMap::new(),
+        BTreeMap::from([(identity, clip)]),
+    )
+    .unwrap();
+    let request = RequestId(1);
+    domain.install_input(request, input).unwrap();
+    let encodes = domain.open_served(&mut bindings, request, None).unwrap();
+    assert_eq!(encodes.len(), 1);
+    assert!(matches!(encodes[0], Operation::EncodeAudio { .. }));
+    let reserved = domain
+        .reserve(&mut bindings, &encodes)
+        .unwrap()
+        .into_resources();
+    let ReservedResources::Audio(workspace, output) = reserved else {
+        panic!("expected an audio reservation");
+    };
+    let flight = domain
+        .submit_audio(bindings, &encodes[0], workspace, output)
+        .unwrap_or_else(|failure| panic!("audio submission failed: {}", failure.error()));
+    let (pending, bindings) = domain.finish_audio(flight).unwrap();
+    let Outcome::Encode { features } = pending.outcome().clone() else {
+        panic!("expected an encode outcome");
+    };
+    let values = features.read_to_host().unwrap();
+    assert_eq!(values.len(), rows * definition.decoder.hidden as usize);
+    assert!(values.iter().all(|value| value.is_finite()));
+    let expected = audio_reference(mel_value);
+    let rms = (expected.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / expected.len() as f64)
+        .sqrt();
+    let worst = values
+        .iter()
+        .zip(&expected)
+        .map(|(a, e)| f64::from((a - e).abs()))
+        .fold(0.0, f64::max)
+        / rms.max(f64::MIN_POSITIVE);
+    let mean = values
+        .iter()
+        .zip(&expected)
+        .map(|(a, e)| f64::from((a - e).abs()))
+        .sum::<f64>()
+        / values.len() as f64
+        / rms.max(f64::MIN_POSITIVE);
+    if worst >= 2e-2 || mean >= 3e-3 {
+        let worst_index = values
+            .iter()
+            .zip(&expected)
+            .enumerate()
+            .max_by(|(_, (a, b)), (_, (c, d))| {
+                (*a - *b).abs().partial_cmp(&(*c - *d).abs()).unwrap()
+            })
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        eprintln!(
+            "audio first actual {:?} expected {:?} worst@{worst_index} actual {} expected {}",
+            &values[..8.min(values.len())],
+            &expected[..8.min(expected.len())],
+            values[worst_index],
+            expected[worst_index]
+        );
+    }
+    assert!(
+        worst < 2e-2 && mean < 3e-3,
+        "audio encoder differs from its mathematical reference: max {worst:.2e}, mean {mean:.2e} rms"
+    );
+    domain
+        .reconcile(pending, PhysicalDecision::rows(0))
+        .unwrap();
+    drop(bindings);
+    drop(domain);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// The tiny Whisper encoder's mathematical forward for the fixture's
+/// tensors: conv1 stride 1, conv2 stride 2, GELU-erf, centered layer norms
+/// eps 1e-5, bidirectional attention at 1/sqrt(64), absolute positions, the
+/// residual stream, the projector's ReLU and AvgPool1d(5,5).
+fn audio_reference(mel: impl Fn(usize, usize) -> f32) -> Vec<f32> {
+    use crate::domain::fixtures::loaded::audio_fixture_value;
+    let value = |name: &str, index: usize| audio_fixture_value(name, index).unwrap();
+    let bf16 = |value: f32| {
+        let bits = value.to_bits();
+        let rounded = bits.wrapping_add(0x7fff + ((bits >> 16) & 1));
+        f32::from_bits(rounded & 0xffff_0000)
+    };
+    let gelu = |value: f32| {
+        let x = value * 0.707_106_77;
+        let sign = if x < 0.0 { -1.0 } else { 1.0 };
+        let x = x.abs();
+        let t = 1.0 / (1.0 + 0.327_591_1 * x);
+        let erf = 1.0
+            - (((((1.061_405_4 * t - 1.453_152_1) * t + 1.421_413_8) * t - 0.284_496_74) * t
+                + 0.254_829_6)
+                * t
+                * (-x * x).exp());
+        value * 0.5 * (1.0 + sign * erf)
+    };
+    let norm = |x: &[f32], prefix: &str| -> Vec<f32> {
+        let mean = x.iter().sum::<f32>() / x.len() as f32;
+        let variance = x.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / x.len() as f32;
+        let inverse = 1.0 / (variance + 1e-5).sqrt();
+        let weight = format!("{prefix}.weight");
+        let bias = format!("{prefix}.bias");
+        x.iter()
+            .enumerate()
+            .map(|(i, v)| bf16((v - mean) * inverse * value(&weight, i) + value(&bias, i)))
+            .collect()
+    };
+    let linear = |x: &[f32], name: &str, outputs: usize, bias: bool| -> Vec<f32> {
+        let inputs = x.len();
+        let weight = format!("{name}.weight");
+        let bias_name = format!("{name}.bias");
+        (0..outputs)
+            .map(|output| {
+                let mut sum = 0.0f32;
+                for input in 0..inputs {
+                    sum += x[input] * value(&weight, output * inputs + input);
+                }
+                if bias {
+                    sum += value(&bias_name, output);
+                }
+                sum
+            })
+            .collect()
+    };
+    let frames = 104usize;
+    let hidden = 128usize;
+    let conv1: Vec<Vec<f32>> = (0..frames)
+        .map(|row| {
+            (0..hidden)
+                .map(|output| {
+                    let mut sum = 0.0f32;
+                    for channel in 0..4 {
+                        for tap in 0..3 {
+                            let at = row as i32 + tap as i32 - 1;
+                            if at >= 0 && (at as usize) < frames {
+                                sum += mel(channel, at as usize)
+                                    * value("conv1.weight", output * 12 + channel * 3 + tap);
+                            }
+                        }
+                    }
+                    gelu(sum + value("conv1.bias", output))
+                })
+                .collect()
+        })
+        .collect();
+    let encoder_rows = 52usize;
+    let conv2: Vec<Vec<f32>> = (0..encoder_rows)
+        .map(|row| {
+            (0..hidden)
+                .map(|output| {
+                    let mut sum = 0.0f32;
+                    for channel in 0..hidden {
+                        for tap in 0..3 {
+                            let at = 2 * row as i32 + tap as i32 - 1;
+                            if at >= 0 && (at as usize) < frames {
+                                sum += conv1[at as usize][channel]
+                                    * value(
+                                        "conv2.weight",
+                                        output * hidden * 3 + channel * 3 + tap,
+                                    );
+                            }
+                        }
+                    }
+                    gelu(sum + value("conv2.bias", output))
+                        + value("positions", row * hidden + output)
+                })
+                .collect()
+        })
+        .collect();
+    let normalized: Vec<Vec<f32>> = conv2.iter().map(|row| norm(row, "attn_ln")).collect();
+    let queries: Vec<Vec<f32>> = normalized
+        .iter()
+        .map(|row| {
+            linear(row, "q", hidden, true)
+                .into_iter()
+                .map(bf16)
+                .collect()
+        })
+        .collect();
+    let keys: Vec<Vec<f32>> = normalized
+        .iter()
+        .map(|row| {
+            linear(row, "k", hidden, false)
+                .into_iter()
+                .map(bf16)
+                .collect()
+        })
+        .collect();
+    let values: Vec<Vec<f32>> = normalized
+        .iter()
+        .map(|row| {
+            linear(row, "v", hidden, true)
+                .into_iter()
+                .map(bf16)
+                .collect()
+        })
+        .collect();
+    let heads = 2usize;
+    let width = 64usize;
+    let scale = 1.0 / (width as f32).sqrt();
+    let block: Vec<Vec<f32>> = (0..encoder_rows)
+        .map(|row| {
+            let mut attended = vec![0.0f32; hidden];
+            for head in 0..heads {
+                let offset = head * width;
+                let scores: Vec<f32> = (0..encoder_rows)
+                    .map(|other| {
+                        let dot = (0..width)
+                            .map(|j| queries[row][offset + j] * keys[other][offset + j])
+                            .sum::<f32>();
+                        dot * scale
+                    })
+                    .collect();
+                let maximum = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let denominator = scores.iter().map(|s| (s - maximum).exp()).sum::<f32>();
+                for (other, score) in scores.iter().enumerate() {
+                    let probability = (score - maximum).exp() / denominator;
+                    for j in 0..width {
+                        attended[offset + j] += probability * values[other][offset + j];
+                    }
+                }
+            }
+            let attended: Vec<f32> = attended.into_iter().map(bf16).collect();
+            let projected = linear(&attended, "o", hidden, true);
+            let residual: Vec<f32> = projected
+                .iter()
+                .zip(&conv2[row])
+                .map(|(o, r)| o + r)
+                .collect();
+            let normalized = norm(&residual, "mlp_ln");
+            let up: Vec<f32> = linear(&normalized, "up", 256, true)
+                .into_iter()
+                .map(|value| bf16(gelu(value)))
+                .collect();
+            let down = linear(&up, "down", hidden, true);
+            down.into_iter()
+                .zip(&residual)
+                .map(|(o, r)| o + r)
+                .collect()
+        })
+        .collect();
+    let projected: Vec<Vec<f32>> = block
+        .iter()
+        .map(|row| {
+            let normalized = norm(row, "ln_post");
+            let first: Vec<f32> = linear(&normalized, "proj1", hidden, true)
+                .into_iter()
+                .map(|value| bf16(value.max(0.0)))
+                .collect();
+            linear(&first, "proj2", hidden, true)
+        })
+        .collect();
+    let mut pooled = Vec::with_capacity(10 * hidden);
+    for row in 0..10 {
+        for column in 0..hidden {
+            let mut sum = 0.0f32;
+            for member in 0..5 {
+                sum += projected[row * 5 + member][column] * 0.2;
+            }
+            pooled.push(sum);
+        }
+    }
+    pooled
 }

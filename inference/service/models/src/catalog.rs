@@ -2031,6 +2031,7 @@ impl ReleaseCatalog {
                 let role = match file.role {
                     ModelFileRole::Weights => ComponentRole::Weights,
                     ModelFileRole::Projector => ComponentRole::Projector,
+                    ModelFileRole::Audio => ComponentRole::Audio,
                     ModelFileRole::Draft => ComponentRole::Draft,
                     ModelFileRole::Mtp => ComponentRole::Mtp,
                     ModelFileRole::Auxiliary => ComponentRole::Auxiliary,

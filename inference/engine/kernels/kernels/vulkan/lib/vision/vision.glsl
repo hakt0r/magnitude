@@ -48,6 +48,9 @@
 // never multiply `precise_exp` across every activation branch (Issue #724).
 
 float vision_activate(int code, float value) {
+    if (code == 6) {
+        return max(value, 0.0);
+    }
     if (code == 4) {
         const float positive = max(value, 0.0);
         return positive * positive;
@@ -100,7 +103,7 @@ float vision_activate(int code, float value) {
 
 struct vision_linear_out {
     int act;                // ELEMENT_* of A
-    int activation;         // 0, 1 tanh GELU, 2 erf GELU, 3 quick GELU, 4 squared ReLU, 5 SiLU
+    int activation;         // 0, 1 tanh GELU, 2 erf GELU, 3 quick GELU, 4 squared ReLU, 5 SiLU, 6 ReLU
     Out y;
     uint64_t y0;            // row stride of y, in elements
     uint64_t bias;

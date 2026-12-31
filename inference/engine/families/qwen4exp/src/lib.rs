@@ -423,6 +423,8 @@ pub fn inspect_components(
         },
         head: None,
         vision,
+        audio: None,
+        tts: None,
         draft: None,
     };
     if stores_prediction_blocks(directory, layer_count, predictions) {

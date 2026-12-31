@@ -34,7 +34,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     return Err("head decision differs from its committed entry rows".into());
                 }
             }
-            PendingPayload::Encode { .. } => {
+            PendingPayload::Encode { .. } | PendingPayload::EncodeAudio { .. } => {
                 if decision.accepted_rows != 0 {
                     return Err("stateless result has a physical prefix decision".into());
                 }
@@ -74,10 +74,9 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             }
             PendingPayload::Encode { image } => {
                 if let Outcome::Encode { features } = &pending.outcome {
-                    let entry = self
-                        .requests
-                        .get_mut(&request)
-                        .expect("invariant violated: a vision outcome's request has no admitted input");
+                    let entry = self.requests.get_mut(&request).expect(
+                        "invariant violated: a vision outcome's request has no admitted input",
+                    );
                     let identity = entry
                         .images
                         .iter()
@@ -89,7 +88,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                         .resident_mut()
                         .expect("invariant violated: a vision outcome's request is not resident");
                     assert!(
-                        resident.image_features.insert(identity, features.clone()).is_none(),
+                        resident
+                            .image_features
+                            .insert(identity, features.clone())
+                            .is_none(),
                         "invariant violated: an encoded image's features are already installed"
                     );
                 }
@@ -98,6 +100,38 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 // `CacheKind::Vision` so subsequent prefill, drafter restore,
                 // or bank growth can reclaim its VRAM without waiting for the
                 // request to close.
+                self.idle_optional();
+                Ok(())
+            }
+            PendingPayload::EncodeAudio { audio } => {
+                if let Outcome::Encode { features } = &pending.outcome {
+                    let entry = self.requests.get_mut(&request).ok_or_else(|| {
+                        DomainError::invariant("an audio outcome's request has no admitted input")
+                    })?;
+                    let identity = entry
+                        .audios
+                        .iter()
+                        .find_map(|(identity, candidate)| {
+                            (candidate == &audio).then(|| identity.clone())
+                        })
+                        .ok_or_else(|| {
+                            DomainError::invariant(
+                                "an encoded clip is absent from its admitted input",
+                            )
+                        })?;
+                    let resident = entry.resident_mut().ok_or_else(|| {
+                        DomainError::invariant("an audio outcome's request is not resident")
+                    })?;
+                    if resident
+                        .audio_features
+                        .insert(identity, features.clone())
+                        .is_some()
+                    {
+                        return Err(DomainError::invariant(
+                            "an encoded clip's features are already installed",
+                        ));
+                    }
+                }
                 self.idle_optional();
                 Ok(())
             }
@@ -163,7 +197,9 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 // target accepted at least its committed rows, so only a broken
                 // invariant refuses either.
                 let broken = |error: magnitude_state::Error| -> ! {
-                    panic!("invariant violated: a head advance refused the commit its target's commit implies: {error}")
+                    panic!(
+                        "invariant violated: a head advance refused the commit its target's commit implies: {error}"
+                    )
                 };
                 match head {
                     TargetHeadAdvances::None => {}
@@ -197,7 +233,9 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                             ) => state,
                             Err((_, error)) => broken(error),
                         };
-                        let front = front.attach(state).unwrap_or_else(|(_, error)| broken(error));
+                        let front = front
+                            .attach(state)
+                            .unwrap_or_else(|(_, error)| broken(error));
                         match front.commit(1) {
                             Ok(
                                 OwnedAdvanceResolution::Aborted(state)
@@ -245,7 +283,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 }
                 Ok(())
             }
-            PendingPayload::Encode { .. } => Ok(()),
+            PendingPayload::Encode { .. } | PendingPayload::EncodeAudio { .. } => Ok(()),
             PendingPayload::Target {
                 advance,
                 head,
@@ -291,7 +329,11 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             // A chunk of a chain: the chain cannot run past it, so it
             // concludes with the chunks reconciled before, its holder's
             // state the one they reached, and the chunk's rows are dropped.
-            Advance::Chained { flight, joined, chunk } => {
+            Advance::Chained {
+                flight,
+                joined,
+                chunk,
+            } => {
                 drop(chunk);
                 match self.return_chain(request, flight, joined) {
                     true => self.conclude_chain(),

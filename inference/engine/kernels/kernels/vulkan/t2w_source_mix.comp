@@ -1,0 +1,31 @@
+// t2w_source_mix: one invocation per source source_sample.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+
+void t2w_source_mix() {
+    const uint64_t samples = SEISMIC_DIM_M;
+    const uint64_t source_sample = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (source_sample >= samples)
+        return;
+    const uint64_t frame = uint64_t(uint(source_sample) / 480u);
+    const float f0 = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_F0)
+        + frame * SEISMIC_F0_STRIDE_0 * 4ul);
+    const float voiced = f0 > 10.0 ? 1.0 : 0.0;
+    const float noise_amp = voiced * 0.003 + (1.0 - voiced) * 0.1 / 3.0;
+    const uint64_t sine_base = SEISMIC_PTR(SEISMIC_BUFFER_SINE)
+        + frame * SEISMIC_SINE_STRIDE_0 * 4ul;
+    const uint64_t noise_base = SEISMIC_PTR(SEISMIC_BUFFER_NOISE)
+        + source_sample * SEISMIC_NOISE_STRIDE_0 * 4ul;
+    const uint64_t weight_base = SEISMIC_PTR(SEISMIC_BUFFER_WEIGHT);
+    float sum = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_BIAS));
+    for (uint64_t k = 0ul; k < 9ul; ++k) {
+        const float wave = element_f32_at(sine_base + k * SEISMIC_SINE_STRIDE_1 * 4ul)
+                * 0.1 * voiced
+            + noise_amp * element_f32_at(noise_base + k * SEISMIC_NOISE_STRIDE_1 * 4ul);
+        const float w = element_f32_at(weight_base + k * SEISMIC_WEIGHT_STRIDE_1 * 4ul);
+        sum = seismic_fma_rn(wave, w, sum);
+    }
+    const float value = 2.0 / (1.0 + precise_exp(-2.0 * sum)) - 1.0;
+    out_put(SEISMIC_RESULT_0_OUT, source_sample * SEISMIC_RESULT_0_STRIDE_0, value);
+}

@@ -136,7 +136,7 @@ pub fn silu(value: f32) -> f32 {
 }
 
 /// The activation of `vision_linear`'s code (1 tanh, 2 erf, 3 quick GELU,
-/// 4 squared ReLU, 5 SiLU).
+/// 4 squared ReLU, 5 SiLU, 6 ReLU).
 #[inline(always)]
 pub fn activate(code: i32, value: f32) -> f32 {
     match code {
@@ -145,6 +145,7 @@ pub fn activate(code: i32, value: f32) -> f32 {
         3 => gelu_quick(value),
         4 => relu_squared(value),
         5 => silu(value),
+        6 => value.max(0.0),
         _ => unreachable!("activation code {code}"),
     }
 }

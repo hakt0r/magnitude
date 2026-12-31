@@ -5,9 +5,10 @@
 //! identifies the lane the service must submit next.
 
 use magnitude_executor::{
-    Completion, CompletionWake, DomainError, DomainRequirements, HeadFlight, NativeFamily, Operation,
-    PendingOperationOutcome, PrimingCompletionFlight, TargetContinuation, ProgramFamily, ReservedResources, StateBindings, SubmitFailure,
-    TargetFlight, VisionFlight,
+    AudioFlight, Completion, CompletionWake, DomainError, DomainRequirements, HeadFlight,
+    NativeFamily, Operation, PendingOperationOutcome, PrimingCompletionFlight, ProgramFamily,
+    ReservedResources, StateBindings, SubmitFailure, TargetContinuation, TargetFlight,
+    VisionFlight,
 };
 pub use magnitude_executor::{ExecutorDomain, ResumeState};
 
@@ -23,7 +24,7 @@ impl DomainLane {
         match operation {
             Operation::Forward { .. } => Self::Target,
             Operation::Head { .. } => Self::Head,
-            Operation::Encode { .. } => Self::Encoder,
+            Operation::Encode { .. } | Operation::EncodeAudio { .. } => Self::Encoder,
         }
     }
 }
@@ -72,7 +73,10 @@ pub fn group<F: ProgramFamily>(
 ) -> Vec<OperationGroup> {
     let mut groups: Vec<OperationGroup> = Vec::new();
     for operation in operations {
-        match groups.last_mut().filter(|group| domain.shares_launch(&group.operations, &operation)) {
+        match groups
+            .last_mut()
+            .filter(|group| domain.shares_launch(&group.operations, &operation))
+        {
             Some(existing) => existing.operations.push(operation),
             None => groups.push(OperationGroup {
                 lane: DomainLane::for_operation(&operation),
@@ -87,6 +91,7 @@ pub enum DomainFlight<F: ProgramFamily = NativeFamily> {
     Target(TargetFlight<F>),
     Head(HeadFlight<F>),
     Vision(VisionFlight<F>),
+    Audio(AudioFlight<F>),
     Priming(PrimingCompletionFlight<F>),
 }
 
@@ -96,6 +101,7 @@ impl<F: ProgramFamily> DomainFlight<F> {
             Self::Target(flight) => flight.completion(),
             Self::Head(flight) => flight.completion(),
             Self::Vision(flight) => flight.completion(),
+            Self::Audio(flight) => flight.completion(),
             Self::Priming(flight) => flight.completion(),
         }
     }
@@ -106,6 +112,7 @@ pub enum FlightOutcomes {
     Target(Vec<PendingOperationOutcome>),
     Head(Vec<PendingOperationOutcome>),
     Vision(PendingOperationOutcome),
+    Audio(PendingOperationOutcome),
     Priming(magnitude_executor::RequestId),
 }
 
@@ -149,7 +156,13 @@ fn submit<F: ProgramFamily>(
             .map(DomainFlight::Target),
         (DomainLane::Head, ReservedResources::Head(graph_workspace, graph_output, advances)) => {
             domain
-                .submit_head(bindings, operations, graph_workspace, graph_output, advances)
+                .submit_head(
+                    bindings,
+                    operations,
+                    graph_workspace,
+                    graph_output,
+                    advances,
+                )
                 .map(DomainFlight::Head)
         }
         (DomainLane::Encoder, ReservedResources::Vision(workspace, output)) => {
@@ -162,6 +175,17 @@ fn submit<F: ProgramFamily>(
             domain
                 .submit_vision(bindings, operation, workspace, output)
                 .map(DomainFlight::Vision)
+        }
+        (DomainLane::Encoder, ReservedResources::Audio(workspace, output)) => {
+            let [operation @ Operation::EncodeAudio { .. }] = operations else {
+                return Err(SubmitFailure::Refused(
+                    DomainError::Input("audio group must contain one encode operation".into()),
+                    bindings,
+                ));
+            };
+            domain
+                .submit_audio(bindings, operation, workspace, output)
+                .map(DomainFlight::Audio)
         }
         _ => {
             return Err(SubmitFailure::Refused(
@@ -202,19 +226,35 @@ pub fn finish<F: ProgramFamily>(
     closing: bool,
 ) -> Result<(FlightOutcomes, TargetContinuation<F>), DomainError> {
     match flight {
-        DomainFlight::Target(flight) => {
-            domain.finish_target_for_publication(flight, closing)
-                .map(|(outcomes, continuation)| (FlightOutcomes::Target(outcomes), continuation))
+        DomainFlight::Target(flight) => domain
+            .finish_target_for_publication(flight, closing)
+            .map(|(outcomes, continuation)| (FlightOutcomes::Target(outcomes), continuation)),
+        DomainFlight::Head(flight) => domain.finish_head(flight).map(|(outcomes, bindings)| {
+            (
+                FlightOutcomes::Head(outcomes),
+                TargetContinuation::Ready(bindings),
+            )
+        }),
+        DomainFlight::Vision(flight) => domain.finish_vision(flight).map(|(outcome, bindings)| {
+            (
+                FlightOutcomes::Vision(outcome),
+                TargetContinuation::Ready(bindings),
+            )
+        }),
+        DomainFlight::Audio(flight) => domain.finish_audio(flight).map(|(outcome, bindings)| {
+            (
+                FlightOutcomes::Audio(outcome),
+                TargetContinuation::Ready(bindings),
+            )
+        }),
+        DomainFlight::Priming(flight) => {
+            domain.finish_priming(flight).map(|(request, bindings)| {
+                (
+                    FlightOutcomes::Priming(request),
+                    TargetContinuation::Ready(bindings),
+                )
+            })
         }
-        DomainFlight::Head(flight) => domain
-            .finish_head(flight)
-            .map(|(outcomes, bindings)| (FlightOutcomes::Head(outcomes), TargetContinuation::Ready(bindings))),
-        DomainFlight::Vision(flight) => domain
-            .finish_vision(flight)
-            .map(|(outcome, bindings)| (FlightOutcomes::Vision(outcome), TargetContinuation::Ready(bindings))),
-        DomainFlight::Priming(flight) => domain
-            .finish_priming(flight)
-            .map(|(request, bindings)| (FlightOutcomes::Priming(request), TargetContinuation::Ready(bindings))),
     }
 }
 

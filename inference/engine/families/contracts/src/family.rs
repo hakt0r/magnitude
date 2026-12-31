@@ -7,8 +7,8 @@
 
 use crate::{ModelDefinition, ModelInputAdapter, SublayerIndex, TapPoint};
 use magnitude_artifacts::{
+    PackageIdentity, Token2WavDirectories, TokenId, UnsupportedReason,
     gguf::{Directory, Value},
-    PackageIdentity, TokenId, UnsupportedReason,
 };
 use std::{error, fmt};
 
@@ -58,7 +58,10 @@ impl FamilyError {
 
     pub fn unsupported(reasons: Vec<UnsupportedReason>, detail: impl Into<String>) -> Self {
         let detail = detail.into();
-        debug_assert!(!reasons.is_empty(), "a family refusal names no reason: {detail}");
+        debug_assert!(
+            !reasons.is_empty(),
+            "a family refusal names no reason: {detail}"
+        );
         Self { reasons, detail }
     }
 }
@@ -113,6 +116,35 @@ pub trait ModelFamily: Send + Sync {
         projector: Option<&Directory>,
         identity: PackageIdentity,
     ) -> Result<ModelDefinition, FamilyError>;
+
+    /// Build the definition with the package's optional audio component.
+    /// Families without audio accept the same target they always do.
+    fn inspect_with_audio(
+        &self,
+        target: &Directory,
+        projector: Option<&Directory>,
+        audio: Option<&Directory>,
+        identity: PackageIdentity,
+    ) -> Result<ModelDefinition, FamilyError> {
+        let _ = audio;
+        self.inspect(target, projector, identity)
+    }
+
+    /// Build the definition with the package's optional audio, TTS and
+    /// token2wav components. Families without them accept the same target they
+    /// always do.
+    fn inspect_with_components(
+        &self,
+        target: &Directory,
+        projector: Option<&Directory>,
+        audio: Option<&Directory>,
+        tts: Option<&Directory>,
+        token2wav: Option<Token2WavDirectories<'_>>,
+        identity: PackageIdentity,
+    ) -> Result<ModelDefinition, FamilyError> {
+        let _ = (tts, token2wav);
+        self.inspect_with_audio(target, projector, audio, identity)
+    }
 
     /// The adapter that turns tokens and prepared media into the closed
     /// numerical input contract, configured with the package's markers.

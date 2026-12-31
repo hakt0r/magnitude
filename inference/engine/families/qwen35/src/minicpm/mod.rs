@@ -1,5 +1,12 @@
-//! MiniCPM-V 4.7's 4× SigLIP projector and canvas input interpretation.
+//! MiniCPM-V 4.7's 4× SigLIP projector, MiniCPM-o's audio encoder and canvas
+//! input interpretation.
+pub mod audio;
 pub mod inputs;
+pub mod token2wav;
+pub mod tts;
+pub use audio::describe_audio;
+pub use token2wav::describe_token2wav;
+pub use tts::describe_tts;
 
 use crate::{Error, invalid};
 use magnitude_artifacts::gguf::Directory;

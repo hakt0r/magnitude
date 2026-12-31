@@ -981,10 +981,14 @@ pub(super) struct Served {
     pub(super) drafter: u64,
     /// Requests with images since the projector was imported.
     pub(super) vision: u64,
+    /// Requests with audio since the audio encoder was imported.
+    pub(super) audio: u64,
     /// Measured wall-clock seconds to import and bind the drafter from cold.
     pub(super) drafter_import_seconds: f64,
     /// Measured wall-clock seconds to import and bind the vision projector from cold.
     pub(super) vision_import_seconds: f64,
+    /// Measured wall-clock seconds to import and bind the audio encoder from cold.
+    pub(super) audio_import_seconds: f64,
     /// Persistent measured round-trip wall-clock seconds to rebuild `IdleClass`
     /// after eviction (buffer alloc + synchronous bank shrink/regrow + graph
     /// re-recording across the rebuilt request), preserved across `IdleClass`
@@ -2250,11 +2254,12 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
 
     /// A request arrived, its input encoded by the vision projector where
     /// `vision`: a use of the drafter, and of the projector with images.
-    pub fn served_request(&mut self, vision: bool) {
+    pub fn served_request(&mut self, vision: bool, audio: bool) {
         let mut served = self.served.borrow_mut();
         served.requests = served.requests.saturating_add(1);
         served.drafter += u64::from(self.head_component.imported());
         served.vision += u64::from(vision && self.vision_component.imported());
+        served.audio += u64::from(audio && self.audio_component.imported());
     }
 
     /// The slots the bank and its host tier hold now, as the decode
@@ -2940,6 +2945,13 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 self.vision_component.value_idle(Value::recompute(reload_seconds, served.vision.max(1), bytes));
             }
         }
+        if let Some(bytes) = self.audio_component.idle_bytes().and_then(std::num::NonZeroU64::new) {
+            let read_seconds = read.map_or(0.0, |line| line.seconds(bytes.get()));
+            let reload_seconds = served.audio_import_seconds.max(read_seconds);
+            if reload_seconds > 0.0 {
+                self.audio_component.value_idle(Value::recompute(reload_seconds, served.audio.max(1), bytes));
+            }
+        }
         Ok(())
     }
 
@@ -3066,6 +3078,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             self.reclaim_taken_optional(OptionalComponent::Vision);
             freed = true;
         }
+        if self.audio_component.idle_taken() {
+            self.reclaim_taken_optional(OptionalComponent::Audio);
+            freed = true;
+        }
         let (mut released, mut returned) = (0, 0);
         let device_ledger = self.resources.ledgers().device();
         let state_pool_releasing = device_ledger.pool_releasing(crate::memory::ledger::PoolClass::HistoryState)
@@ -3164,6 +3180,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             self.resources.release_idle_vision_slots_now();
             return Ok(Yielded::Released { released: 0, returned: 0 });
         }
+        if self.resources.audio_graph().is_some_and(crate::VisionGraphPool::has_taken_idle_slots) {
+            self.resources.release_idle_audio_slots_except(0);
+            return Ok(Yielded::Released { released: 0, returned: 0 });
+        }
         Ok(Yielded::Nothing)
     }
 
@@ -3199,6 +3219,15 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         vision.idle_free_slots(&device_store, &device_reclaim, &host_reclaim);
     }
 
+    pub(super) fn idle_audio_slots(&self) {
+        let Some(audio) = self.resources.audio_graph() else {
+            return;
+        };
+        let device_store = self.resources.ledgers().device().store();
+        let (device_reclaim, host_reclaim) = self.idle_class.reclaim_policies();
+        audio.idle_free_slots(&device_store, &device_reclaim, &host_reclaim);
+    }
+
     pub(super) fn idle_optional(&mut self) {
         let device_store = self.resources.ledgers().device().store();
         if self.optional_idle() {
@@ -3207,7 +3236,11 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         if self.vision_idle() {
             self.vision_component.idle(CacheKind::Vision, &device_store);
         }
+        if self.audio_idle() {
+            self.audio_component.idle(CacheKind::Audio, &device_store);
+        }
         self.idle_vision_slots();
+        self.idle_audio_slots();
     }
 
     /// As a request opens, in its change's keep phase, before its
@@ -3217,13 +3250,18 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
     /// none of it; one it took any of is unloaded whole, and its next use
     /// loads it again. Text-only requests (`keep_vision == false`) leave an
     /// idle vision encoder as warm evictable `CacheKind::Vision`.
-    pub(super) fn keep_components(&mut self, keeping: &Keeping, keep_vision: bool) {
+    pub(super) fn keep_components(&mut self, keeping: &Keeping, keep_vision: bool, keep_audio: bool) {
         if let Some(taken) = self.head_component.keep(keeping) {
             self.unload_component(OptionalComponent::Drafter, taken);
         }
         if keep_vision {
             if let Some(taken) = self.vision_component.keep(keeping) {
                 self.unload_component(OptionalComponent::Vision, taken);
+            }
+        }
+        if keep_audio {
+            if let Some(taken) = self.audio_component.keep(keeping) {
+                self.unload_component(OptionalComponent::Audio, taken);
             }
         }
     }
@@ -3238,6 +3276,9 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         }
         if let Some(failed) = self.vision_component.restore_reserves(claiming) {
             self.unload_component(OptionalComponent::Vision, failed);
+        }
+        if let Some(failed) = self.audio_component.restore_reserves(claiming) {
+            self.unload_component(OptionalComponent::Audio, failed);
         }
     }
 
@@ -3275,6 +3316,20 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     );
                 }
             }
+            OptionalComponent::Audio => {
+                if let Some(slot) = self.audio_component.weak().upgrade() {
+                    let _ = super::reclaim_idle_optional(
+                        &*self.family,
+                        &self.resources,
+                        &self.served,
+                        &slot,
+                        None,
+                        OptionalComponent::Audio,
+                        super::ParkPolicy::ParkIfFreeHost,
+                        true,
+                    );
+                }
+            }
         }
     }
 
@@ -3283,6 +3338,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
     pub(super) fn activate_components(&mut self) {
         self.head_component.activate();
         self.vision_component.activate();
+        self.audio_component.activate();
     }
 
     /// The open is refused: the kept components idle as cache again, as
@@ -3291,6 +3347,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         let device_store = self.resources.ledgers().device().store();
         self.head_component.idle_kept(CacheKind::Drafter, &device_store);
         self.vision_component.idle_kept(CacheKind::Vision, &device_store);
+        self.audio_component.idle_kept(CacheKind::Audio, &device_store);
     }
 
     /// Unload `component` whole: unbound, its imports released, and `held`,
@@ -3300,6 +3357,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         match component {
             OptionalComponent::Drafter => self.served.borrow_mut().drafter = 0,
             OptionalComponent::Vision => self.served.borrow_mut().vision = 0,
+            OptionalComponent::Audio => self.served.borrow_mut().audio = 0,
         }
         let changes = self.resources.ledgers().changes().clone();
         changes.change(|_| {
@@ -3309,6 +3367,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 OptionalComponent::Vision => {
                     self.vision_component.unload();
                     self.resources.release_idle_vision_slots_now();
+                }
+                OptionalComponent::Audio => {
+                    self.audio_component.unload();
+                    self.resources.release_idle_audio_slots_except(0);
                 }
             }
             drop(held);

@@ -172,6 +172,16 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         !self.requests.values().any(super::RequestEntry::has_pending_encodes)
     }
 
+    /// Whether no resident request still has unencoded audio ahead of its
+    /// current position or is retaining the audio encoder for later clips
+    /// ([`ExecutorDomain::retain_audio`]).
+    pub(super) fn audio_idle(&self) -> bool {
+        !self.requests.values().any(|entry| {
+            entry.has_pending_audio_encodes()
+                || (entry.audio_retained && entry.resident().is_some())
+        })
+    }
+
     /// Value each resident request's reservation by what its replay costs
     /// per byte it holds (`Reservation::value`): the seconds one launch of
     /// its written rows takes resident from an empty history, on the load's
@@ -219,6 +229,11 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         if components.contains(&super::OptionalComponent::Vision) {
             if let Some(cache) = self.vision_component.take_idle_if(|_| true) {
                 self.unload_component(super::OptionalComponent::Vision, cache);
+            }
+        }
+        if components.contains(&super::OptionalComponent::Audio) {
+            if let Some(cache) = self.audio_component.take_idle_if(|_| true) {
+                self.unload_component(super::OptionalComponent::Audio, cache);
             }
         }
         before
@@ -280,8 +295,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         // Vision has its own cache; the head shares the target's.
         let head_weights = self.head_weight_bytes()?;
         let vision_weights = self.vision_component.own_bytes()?;
+        let audio_weights = self.audio_component.own_bytes()?;
         let optional_weights = head_weights
             .checked_add(vision_weights)
+            .and_then(|bytes| bytes.checked_add(audio_weights))
             .ok_or("optional resident charge overflows")?;
         let prepared_programs = self.family.prepared_program_bytes();
         let bound_constants = self.family.bound_constant_bytes()?;
@@ -668,6 +685,12 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     .map_err(DomainError::Input)?;
                 self.provision_vision(class as u64)?;
             }
+            Some(Operation::EncodeAudio { audio, .. }) => {
+                let class = self
+                    .audio_class(audio.valid_frames())
+                    .map_err(DomainError::Input)?;
+                self.provision_audio(class as u64)?;
+            }
             _ => self.provision_output(lane, super::projected_rows(operations))?,
         }
         // Advance each request's reservation reach only after every fallible
@@ -730,16 +753,73 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             .transpose()?
             .map(|bytes| crate::memory::ClaimDemand { device: bytes, ..Default::default() });
         if let Some(demand) = activation {
-            self.grow_vision(demand, |pool, device, held| pool.grow_activation(device, patch_rows, held))?;
+            self.grow_graph(
+                super::OptionalComponent::Vision,
+                demand,
+                |pool, device, held| pool.grow_activation(device, patch_rows, held),
+            )?;
         }
         if let Some(demand) = output {
-            self.grow_vision(demand, |pool, device, held| pool.grow_output(device, patch_rows, held))?;
+            self.grow_graph(
+                super::OptionalComponent::Vision,
+                demand,
+                |pool, device, held| pool.grow_output(device, patch_rows, held),
+            )?;
         }
         Ok(())
     }
 
-    fn grow_vision(
+    /// Grow the audio storage of `frames`'s class by an activation and an
+    /// output slot when none is free, as [`Self::provision_vision`].
+    pub(super) fn provision_audio(&mut self, frames: u64) -> Result<(), DomainError> {
+        self.resources.release_idle_audio_slots_except(frames);
+        self.resources.keep_audio_class_slots(frames);
+        let pool = self.resources.audio_graph().ok_or_else(|| {
+            DomainError::invariant("an audio provision on a load without an audio graph")
+        })?;
+        let device = self.domain.device();
+        let activation = (pool.available_workspace(frames) == 0)
+            .then(|| {
+                let graphs = graph_demand(
+                    device.graph_cost(),
+                    device.graph_budget(),
+                    pool.activation_graphs(frames)?,
+                )
+                .map_err(DomainError::invariant)?;
+                let demand = pool
+                    .activation_demand(frames)?
+                    .checked_plus(graphs)
+                    .ok_or_else(|| DomainError::invariant("audio activation demand overflows"))?;
+                Ok::<_, DomainError>(demand)
+            })
+            .transpose()?;
+        let output = (pool.available_output(frames) == 0)
+            .then(|| pool.output_bytes(frames))
+            .transpose()?
+            .map(|bytes| crate::memory::ClaimDemand {
+                device: bytes,
+                ..Default::default()
+            });
+        if let Some(demand) = activation {
+            self.grow_graph(
+                super::OptionalComponent::Audio,
+                demand,
+                |pool, device, held| pool.grow_activation(device, frames, held),
+            )?;
+        }
+        if let Some(demand) = output {
+            self.grow_graph(
+                super::OptionalComponent::Audio,
+                demand,
+                |pool, device, held| pool.grow_output(device, frames, held),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn grow_graph(
         &mut self,
+        component: super::OptionalComponent,
         demand: crate::memory::ClaimDemand,
         mut grow: impl FnMut(&crate::VisionGraphPool, &seismic::Device, crate::memory::ledger::Held) -> Result<(), crate::resources::VisionGrowth>,
     ) -> Result<(), DomainError> {
@@ -768,13 +848,13 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 }
                 Err(error) => return Err(error),
             };
-            Ok::<_, DomainError>(grow(
-                self.resources
-                    .vision_graph()
-                    .expect("the vision graph was found above"),
-                self.domain.device(),
-                held,
-            ))
+            let pool = match component {
+                super::OptionalComponent::Vision => self.resources.vision_graph(),
+                super::OptionalComponent::Audio => self.resources.audio_graph(),
+                _ => None,
+            }
+            .ok_or_else(|| DomainError::invariant("an encoder graph is missing"))?;
+            Ok::<_, DomainError>(grow(pool, self.domain.device(), held))
         })?;
         grown.map_err(|growth| match growth {
             crate::resources::VisionGrowth::Class(error) => {
@@ -1150,6 +1230,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             match component {
                 super::OptionalComponent::Drafter => self.head_component.clear_binding(),
                 super::OptionalComponent::Vision => self.vision_component.clear_binding(),
+                super::OptionalComponent::Audio => self.audio_component.clear_binding(),
             }
         });
     }

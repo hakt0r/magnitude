@@ -5,23 +5,26 @@
 
 use flate2::read::GzDecoder;
 use magnitude_artifacts::gguf::{
-    inspect_header, Array, Directory, Elements, Metadata, Scalar, Value,
+    Array, Directory, Elements, Metadata, Scalar, Value, inspect_header,
 };
 use magnitude_engine::{
     assessment::{
         AssessmentSetup, AssessmentStructure, DrafterVerdict, Measurements, ModelAssessment,
-        ModelAssessmentError, ModelExecution, ModelPackagePaths, ModelResidency, Performance, PreparedModelAssessment,
-        SpeculativeMethod, assess_context_rungs, assess_model, finish_model_assessment,
-        finish_model_assessment_at_tiers, prepare_model_assessment,
+        ModelAssessmentError, ModelExecution, ModelPackagePaths, ModelResidency, Performance,
+        PreparedModelAssessment, SpeculativeMethod, assess_context_rungs, assess_model,
+        finish_model_assessment, finish_model_assessment_at_tiers, prepare_model_assessment,
     },
     error::UnsupportedReason,
     fingerprint::ModelFingerprint,
     options::{ModelMethod, ModelPolicy, PROFILE_SEQUENCES, standard_service_limits},
 };
 use magnitude_executor::{
-    AssessmentFitVerdict, AssessmentMemoryCharge, ConveyorCarrier, ExpertBankPlan, HeldBound, MemoryBudget, PlanError, PlanPrices,
-    WeightBound,
-    assessment::{AssessmentError, ColdSource, ExecutionFit, ExpertShares, Priced, Residency, execution_memory_charge, synthetic},
+    AssessmentFitVerdict, AssessmentMemoryCharge, ConveyorCarrier, ExpertBankPlan, HeldBound,
+    MemoryBudget, PlanError, PlanPrices, WeightBound,
+    assessment::{
+        AssessmentError, ColdSource, ExecutionFit, ExpertShares, Priced, Residency,
+        execution_memory_charge, synthetic,
+    },
     platform::{DeviceRequest, DomainRole, ReleaseRate},
 };
 use magnitude_scheduler::ServiceLimits;
@@ -204,9 +207,13 @@ fn cpu_structure() -> AssessmentStructure {
 fn cpu_setup() -> AssessmentSetup {
     AssessmentSetup {
         structure: Arc::new(cpu_structure()),
-        measurements: Measurements::Pending(magnitude_executor::assessment::PendingPrices::standing(
-            magnitude_executor::assessment::PointRequest::Costs(magnitude_executor::assessment::CostWalk::Required),
-        )),
+        measurements: Measurements::Pending(
+            magnitude_executor::assessment::PendingPrices::standing(
+                magnitude_executor::assessment::PointRequest::Costs(
+                    magnitude_executor::assessment::CostWalk::Required,
+                ),
+            ),
+        ),
     }
 }
 
@@ -278,6 +285,7 @@ fn every_fixture_has_its_expected_verdict() {
                 .as_ref()
                 .map(|component| scratch.materialize(component)),
             method: fixture.method.into(),
+            audio: None,
         };
         let assessment = assess_model(&package, &setup, &[], PROFILE_SEQUENCES)
             .unwrap_or_else(|error| panic!("{}: operational failure: {error}", fixture.name));
@@ -569,14 +577,19 @@ fn a_discrete_banks_conveyor_lies_in_host_storage() {
         },
         standard_service_limits(),
     );
-    let PreparedModelAssessment::Planned { execution, .. } = prepare_model_assessment(&package, &setup.structure)
-        .unwrap_or_else(|error| panic!("operational failure: {error}"))
+    let PreparedModelAssessment::Planned { execution, .. } =
+        prepare_model_assessment(&package, &setup.structure)
+            .unwrap_or_else(|error| panic!("operational failure: {error}"))
     else {
         panic!("Qwen3.6 35B is planned streamed on the RTX 3090 under the cap");
     };
     let definition = execution.definition();
     let draft = execution.draft();
-    let bank = draft.load().expert_bank().expect("a capped load streams").clone();
+    let bank = draft
+        .load()
+        .expert_bank()
+        .expect("a capped load streams")
+        .clone();
     let conveyor = bank.conveyor();
     let ConveyorCarrier::HostTier(lender) = conveyor.carrier else {
         panic!("a discrete device's conveyor lies in its host tier");
@@ -588,7 +601,14 @@ fn a_discrete_banks_conveyor_lies_in_host_storage() {
             .load()
             .clone()
             .unbanked()
-            .with_expert_bank(&definition, slots, Some(bank.window_slots()), bank.places, bank.flights, bank.substrate())
+            .with_expert_bank(
+                &definition,
+                slots,
+                Some(bank.window_slots()),
+                bank.places,
+                bank.flights,
+                bank.substrate(),
+            )
             .unwrap()
             .weight_bytes()
             .unwrap()
@@ -603,11 +623,30 @@ fn a_discrete_banks_conveyor_lies_in_host_storage() {
     // within the records the lender's slots commit.
     let scratch = bank.scratch().lender;
     let committed = bank.committed_records(scratch.group);
-    assert!(scratch.records <= committed, "{} scratch records beyond the lender's {committed}", scratch.records);
-    let arena = conveyor.conveyor.bytes.iter().map(|(_, &bytes)| bytes).sum::<u64>();
-    let charged_arena = (0..=bank.slots).rev().find(|&slots| weights(slots) + arena <= cap).unwrap();
-    let slot_granules: u64 = bank.layers().iter().map(|layer| bank.group_granule(layer.group)).sum();
-    assert!(bank.slots - charged_arena >= arena / slot_granules, "{charged_arena} slots beside a charged conveyor");
+    assert!(
+        scratch.records <= committed,
+        "{} scratch records beyond the lender's {committed}",
+        scratch.records
+    );
+    let arena = conveyor
+        .conveyor
+        .bytes
+        .iter()
+        .map(|(_, &bytes)| bytes)
+        .sum::<u64>();
+    let charged_arena = (0..=bank.slots)
+        .rev()
+        .find(|&slots| weights(slots) + arena <= cap)
+        .unwrap();
+    let slot_granules: u64 = bank
+        .layers()
+        .iter()
+        .map(|layer| bank.group_granule(layer.group))
+        .sum();
+    assert!(
+        bank.slots - charged_arena >= arena / slot_granules,
+        "{charged_arena} slots beside a charged conveyor"
+    );
 }
 
 /// A capped streamed load fits the device it is planned on, its graphs
@@ -623,19 +662,39 @@ fn a_capped_streamed_load_fits_with_its_graphs_priced() {
     let scratch = Scratch::new("qwen36-priced-graphs");
     let package = qwen36_35b(&scratch);
     for backend in [BackendName::Cuda, BackendName::Vulkan] {
-        let policy = ModelPolicy { weight_bound: Some(WeightBound::Cap(6_890_894_474)), ..ModelPolicy::default() };
-        let setup = rtx3090_setup(backend, ReleaseRate::of_machine(None), policy, standard_service_limits());
+        let policy = ModelPolicy {
+            weight_bound: Some(WeightBound::Cap(6_890_894_474)),
+            ..ModelPolicy::default()
+        };
+        let setup = rtx3090_setup(
+            backend,
+            ReleaseRate::of_machine(None),
+            policy,
+            standard_service_limits(),
+        );
         let execution = match prepare_model_assessment(&package, &setup.structure) {
             Ok(PreparedModelAssessment::Planned { execution, .. }) => execution,
             Ok(PreparedModelAssessment::Unsupported { unsupported, .. }) => {
-                panic!("{backend:?}: Qwen3.6 35B streams on the RTX 3090 under the cap: {unsupported:?}")
+                panic!(
+                    "{backend:?}: Qwen3.6 35B streams on the RTX 3090 under the cap: {unsupported:?}"
+                )
             }
-            Err(error) => panic!("{backend:?}: Qwen3.6 35B is planned on the RTX 3090 under the cap: {error}"),
+            Err(error) => {
+                panic!("{backend:?}: Qwen3.6 35B is planned on the RTX 3090 under the cap: {error}")
+            }
         };
-        assert!(execution.draft().load().expert_bank().is_some(), "{backend:?}: a capped load streams");
-        let charge = execution.memory_charge(execution.definition(), setup.structure.selected.graph_cost).unwrap();
+        assert!(
+            execution.draft().load().expert_bank().is_some(),
+            "{backend:?}: a capped load streams"
+        );
+        let charge = execution
+            .memory_charge(execution.definition(), setup.structure.selected.graph_cost)
+            .unwrap();
         let graphs = charge.bounds.recorded_graph_bytes;
-        assert!(0 < graphs && graphs < charge.allocation_bytes / 8, "{backend:?}: startup graphs {graphs} bytes");
+        assert!(
+            0 < graphs && graphs < charge.allocation_bytes / 8,
+            "{backend:?}: startup graphs {graphs} bytes"
+        );
     }
 }
 
@@ -668,7 +727,9 @@ fn a_weight_cap_grants_the_largest_bank_it_holds() {
         );
         prepare_model_assessment(&package, &setup.structure)
     };
-    let prepare = |weight_cap| assess(weight_cap).unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let prepare = |weight_cap| {
+        assess(weight_cap).unwrap_or_else(|error| panic!("operational failure: {error}"))
+    };
     let PreparedModelAssessment::Planned { execution, .. } = prepare(None) else {
         panic!("Qwen3.6 35B is planned resident");
     };
@@ -677,11 +738,23 @@ fn a_weight_cap_grants_the_largest_bank_it_holds() {
     let Err(PlanError::WeightBound {
         needed: floor_weights,
         ..
-    }) = draft.clone().with_bank::<AssessmentMemoryCharge>(&definition, Some(WeightBound::Cap(0)), &synthetic_prices())
+    }) = draft.clone().with_bank::<AssessmentMemoryCharge>(
+        &definition,
+        Some(WeightBound::Cap(0)),
+        &synthetic_prices(),
+    )
     else {
         panic!("no bank holds no weights");
     };
-    let floor = draft.clone().with_bank::<AssessmentMemoryCharge>(&definition, Some(WeightBound::Cap(floor_weights)), &synthetic_prices()).unwrap().into_draft();
+    let floor = draft
+        .clone()
+        .with_bank::<AssessmentMemoryCharge>(
+            &definition,
+            Some(WeightBound::Cap(floor_weights)),
+            &synthetic_prices(),
+        )
+        .unwrap()
+        .into_draft();
     let bank = floor.load().expert_bank().unwrap().clone();
     assert_eq!(bank.slots, bank.floor());
     assert_eq!(floor.load().weight_bytes().unwrap(), floor_weights);
@@ -702,10 +775,19 @@ fn a_weight_cap_grants_the_largest_bank_it_holds() {
             .load()
             .clone()
             .unbanked()
-            .with_expert_bank(&definition, slots, Some(window_slots), bank.places, bank.flights, bank.substrate())
+            .with_expert_bank(
+                &definition,
+                slots,
+                Some(window_slots),
+                bank.places,
+                bank.flights,
+                bank.substrate(),
+            )
             .unwrap()
     };
-    let weights = |bank: &ExpertBankPlan, slots: u64, window_slots: u64| banked(bank, slots, window_slots).weight_bytes().unwrap();
+    let weights = |bank: &ExpertBankPlan, slots: u64, window_slots: u64| {
+        banked(bank, slots, window_slots).weight_bytes().unwrap()
+    };
     // Every rung of the ladder the plan walks, from the window of a bank of
     // every expert, with that rung's floor.
     let experts = bank.widest().get();
@@ -714,14 +796,28 @@ fn a_weight_cap_grants_the_largest_bank_it_holds() {
         .unwrap()
         .window_ladder()
         .into_iter()
-        .map(|window| (window, banked(&bank, experts, window).expert_bank().unwrap().floor()))
+        .map(|window| {
+            (
+                window,
+                banked(&bank, experts, window)
+                    .expert_bank()
+                    .unwrap()
+                    .floor(),
+            )
+        })
         .collect::<Vec<_>>();
-    assert_eq!(weights(&bank, bank.floor(), bank.window_slots()), unpriced_floor);
+    assert_eq!(
+        weights(&bank, bank.floor(), bank.window_slots()),
+        unpriced_floor
+    );
     // The bank a cap grants, at the window the plan settles on for it.
     let granted = |cap: u64| match prepare(Some(cap)) {
-        PreparedModelAssessment::Planned { execution, .. } => {
-            execution.draft().load().expert_bank().expect("a capped load streams").clone()
-        }
+        PreparedModelAssessment::Planned { execution, .. } => execution
+            .draft()
+            .load()
+            .expert_bank()
+            .expect("a capped load streams")
+            .clone(),
         PreparedModelAssessment::Unsupported { unsupported, .. } => {
             panic!("a cap of {cap} bytes: {unsupported:?}")
         }
@@ -734,12 +830,24 @@ fn a_weight_cap_grants_the_largest_bank_it_holds() {
     ));
     for slots in [bank.floor(), 128, 240] {
         let cap = weights(&bank, slots, bank.window_slots());
-        for cap in [cap, cap - 1].into_iter().filter(|&cap| cap >= unpriced_floor) {
+        for cap in [cap, cap - 1]
+            .into_iter()
+            .filter(|&cap| cap >= unpriced_floor)
+        {
             let grant = granted(cap);
             let (held, window) = (grant.slots, grant.window_slots());
-            assert!(rungs.iter().any(|&(rung, _)| rung == window), "a cap of {cap} bytes settles on window {window}, a rung");
-            assert!(grant.floor() <= held && held <= grant.ceiling, "a cap of {cap} bytes grants {held} slots");
-            assert!(weights(&grant, held, window) <= cap, "a cap of {cap} bytes grants {held} slots beyond it");
+            assert!(
+                rungs.iter().any(|&(rung, _)| rung == window),
+                "a cap of {cap} bytes settles on window {window}, a rung"
+            );
+            assert!(
+                grant.floor() <= held && held <= grant.ceiling,
+                "a cap of {cap} bytes grants {held} slots"
+            );
+            assert!(
+                weights(&grant, held, window) <= cap,
+                "a cap of {cap} bytes grants {held} slots beyond it"
+            );
             for &(rung, rung_floor) in &rungs {
                 let more = held + 1;
                 // A bank of every expert holds no slot more, and a rung
@@ -767,16 +875,33 @@ fn a_linked_bank_streams_only_beside_its_tiers_landing_reserve() {
     let scratch = Scratch::new("qwen36-tier-floor");
     let package = qwen36_35b(&scratch);
     let prepare = |room: Option<u64>| {
-        let policy = ModelPolicy { weight_bound: Some(WeightBound::Cap(6_890_894_474)), ..ModelPolicy::default() };
-        let setup = within_host(rtx3090_setup(BackendName::Cuda, ReleaseRate::of_machine(None), policy, standard_service_limits()), room);
-        prepare_model_assessment(&package, &setup.structure).unwrap_or_else(|error| panic!("operational failure: {error}"))
+        let policy = ModelPolicy {
+            weight_bound: Some(WeightBound::Cap(6_890_894_474)),
+            ..ModelPolicy::default()
+        };
+        let setup = within_host(
+            rtx3090_setup(
+                BackendName::Cuda,
+                ReleaseRate::of_machine(None),
+                policy,
+                standard_service_limits(),
+            ),
+            room,
+        );
+        prepare_model_assessment(&package, &setup.structure)
+            .unwrap_or_else(|error| panic!("operational failure: {error}"))
     };
     let draft = match prepare(None) {
         PreparedModelAssessment::Planned { execution, .. } => execution.draft().clone(),
-        PreparedModelAssessment::Unsupported { unsupported, .. } => panic!("Qwen3.6 35B streams on the RTX 3090 under the cap: {unsupported:?}"),
+        PreparedModelAssessment::Unsupported { unsupported, .. } => {
+            panic!("Qwen3.6 35B streams on the RTX 3090 under the cap: {unsupported:?}")
+        }
     };
     let bank = draft.load().expert_bank().expect("a capped load streams");
-    assert!((0..bank.groups().len()).all(|group| bank.host_records(group, bank.host_slots) >= bank.landing_records()));
+    assert!(
+        (0..bank.groups().len())
+            .all(|group| bank.host_records(group, bank.host_slots) >= bank.landing_records())
+    );
     // The structure is prepared whatever the room; a plan of it settles
     // its tier into the host's room, here none.
     let roomless = prepare(Some(0));
@@ -785,10 +910,17 @@ fn a_linked_bank_streams_only_beside_its_tiers_landing_reserve() {
     };
     let definition = execution.definition();
     let draft = execution.draft().clone();
-    let Err(PlanError::Unstreamed(reason)) = draft.with_bank::<AssessmentMemoryCharge>(&definition, Some(WeightBound::Cap(6_890_894_474)), &synthetic_prices()) else {
+    let Err(PlanError::Unstreamed(reason)) = draft.with_bank::<AssessmentMemoryCharge>(
+        &definition,
+        Some(WeightBound::Cap(6_890_894_474)),
+        &synthetic_prices(),
+    ) else {
         panic!("no host room leaves the experts unstreamed");
     };
-    assert!(format!("{reason:?}").contains("landing reserve"), "{reason:?}");
+    assert!(
+        format!("{reason:?}").contains("landing reserve"),
+        "{reason:?}"
+    );
 }
 
 /// A linked host tier is sized at load by the plan's settle into the host
@@ -804,28 +936,62 @@ fn a_linked_host_tier_holds_the_slots_host_memory_admits() {
     let scratch = Scratch::new("qwen36-tier-size");
     let package = qwen36_35b(&scratch);
     let prepare = |room: Option<u64>| {
-        let policy = ModelPolicy { weight_bound: Some(WeightBound::Cap(6_890_894_474)), ..ModelPolicy::default() };
-        let setup = within_host(rtx3090_setup(BackendName::Cuda, ReleaseRate::of_machine(None), policy, standard_service_limits()), room);
+        let policy = ModelPolicy {
+            weight_bound: Some(WeightBound::Cap(6_890_894_474)),
+            ..ModelPolicy::default()
+        };
+        let setup = within_host(
+            rtx3090_setup(
+                BackendName::Cuda,
+                ReleaseRate::of_machine(None),
+                policy,
+                standard_service_limits(),
+            ),
+            room,
+        );
         let prepared = prepare_model_assessment(&package, &setup.structure)
             .unwrap_or_else(|error| panic!("operational failure: {error}"));
         match prepared {
-            PreparedModelAssessment::Planned { execution, .. } => (setup, execution.definition().clone(), execution.draft().clone()),
+            PreparedModelAssessment::Planned { execution, .. } => (
+                setup,
+                execution.definition().clone(),
+                execution.draft().clone(),
+            ),
             PreparedModelAssessment::Unsupported { unsupported, .. } => {
                 panic!("Qwen3.6 35B streams on the RTX 3090 under the cap: {unsupported:?}")
             }
         }
     };
     let (setup, definition, draft) = prepare(None);
-    let bank = draft.load().expert_bank().expect("a capped load streams").clone();
-    let ceiling = bank.host_ceiling().expect("a discrete bank's tier is linked");
+    let bank = draft
+        .load()
+        .expert_bank()
+        .expect("a capped load streams")
+        .clone();
+    let ceiling = bank
+        .host_ceiling()
+        .expect("a discrete bank's tier is linked");
     // The assessment's fit holds the tier's ceiling where host RAM has
     // room for it, and reports it as where the cold experts lie.
-    let prepared = prepare_model_assessment(&package, &setup.structure).unwrap_or_else(|error| panic!("operational failure: {error}"));
-    let assessed = finish_model_assessment(&prepared, &setup, &[], PROFILE_SEQUENCES).unwrap_or_else(|error| panic!("operational failure: {error}"));
-    let ModelAssessment::Assessed { execution: ModelExecution::Fits { residency: ModelResidency::Streamed { shares, .. }, .. }, .. } = assessed else {
+    let prepared = prepare_model_assessment(&package, &setup.structure)
+        .unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let assessed = finish_model_assessment(&prepared, &setup, &[], PROFILE_SEQUENCES)
+        .unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let ModelAssessment::Assessed {
+        execution:
+            ModelExecution::Fits {
+                residency: ModelResidency::Streamed { shares, .. },
+                ..
+            },
+        ..
+    } = assessed
+    else {
         panic!("Qwen3.6 35B fits the RTX 3090 streamed under the cap: {assessed:?}");
     };
-    assert!(matches!(shares.cold(), &ColdSource::HostTier { slots, .. } if slots == ceiling), "host RAM holds the tier's ceiling");
+    assert!(
+        matches!(shares.cold(), &ColdSource::HostTier { slots, .. } if slots == ceiling),
+        "host RAM holds the tier's ceiling"
+    );
     // A load's re-plan of the draft keeps its tier at the cap's ceiling
     // where host RAM has room for it, which is then what its fit reports the cold experts
     // lie in. Uses `StableRoom::of(draft.device())` so `with_host_tier` reads
@@ -846,34 +1012,62 @@ fn a_linked_host_tier_holds_the_slots_host_memory_admits() {
             .0
     };
     let replanned = replan(&draft);
-    assert_eq!(replanned.draft().load().expert_bank().unwrap().host_slots, ceiling);
+    assert_eq!(
+        replanned.draft().load().expert_bank().unwrap().host_slots,
+        ceiling
+    );
     let Residency::Streamed(bank) = Residency::of(replanned.draft()) else {
         panic!("a capped load streams");
     };
     let shares = ExpertShares::of(&bank);
-    assert_eq!(shares.cold(), &ColdSource::HostTier { slots: ceiling, cache_bytes: bank.host_cache(ceiling).unwrap() });
+    assert_eq!(
+        shares.cold(),
+        &ColdSource::HostTier {
+            slots: ceiling,
+            cache_bytes: bank.host_cache(ceiling).unwrap()
+        }
+    );
     assert_eq!(shares.held(shares.floor()).host as u64, ceiling);
     // The host RAM the load holds beside the tier's floor: its own plan's
     // charge, which holds the tier at its floor (`with_host_tier`), not the
     // assessment's floor form, whose pass is the floor's.
     let structure = &setup.structure;
-    let device = structure.topology.resolve(replanned.draft().device().selector()).unwrap();
+    let device = structure
+        .topology
+        .resolve(replanned.draft().device().selector())
+        .unwrap();
     let fit = replanned
         .charge()
         .assess_fit(&structure.topology, device, &structure.status)
         .unwrap();
-    let host = fit.domains.iter().find(|domain| domain.role == DomainRole::Staging).unwrap();
+    let host = fit
+        .domains
+        .iter()
+        .find(|domain| domain.role == DomainRole::Staging)
+        .unwrap();
     let priced_bank = replanned.draft().load().expert_bank().unwrap().clone();
     let growth = |slots| priced_bank.host_cache(slots).unwrap();
     let half = ceiling / 2;
     let (_, _, draft) = prepare(Some(host.required_bytes + growth(half)));
     let replanned = replan(&draft);
     let planned = replanned.draft().load().expert_bank().unwrap();
-    assert_eq!(planned.slots, bank.slots, "host room leaves the device's bank as it is");
+    assert_eq!(
+        planned.slots, bank.slots,
+        "host room leaves the device's bank as it is"
+    );
     let slots = planned.host_slots;
-    assert!((half..=ceiling).contains(&slots), "{slots} host slots of {ceiling}");
-    assert!(growth(slots) <= growth(half), "{slots} host slots grow past the room");
-    assert!(slots == ceiling || growth(slots + 1) > growth(half), "{slots} host slots leave room for another");
+    assert!(
+        (half..=ceiling).contains(&slots),
+        "{slots} host slots of {ceiling}"
+    );
+    assert!(
+        growth(slots) <= growth(half),
+        "{slots} host slots grow past the room"
+    );
+    assert!(
+        slots == ceiling || growth(slots + 1) > growth(half),
+        "{slots} host slots leave room for another"
+    );
 }
 
 /// A streamed fit's figures count each byte where the load needs it: its
@@ -892,7 +1086,12 @@ fn a_streamed_fit_reports_its_tier_growth_as_cache() {
     let package = qwen36_35b(&scratch);
     let assess = |room: Option<u64>| {
         let mut setup = within_host(
-            rtx3090_setup(BackendName::Cuda, ReleaseRate::of_machine(None), ModelPolicy::default(), standard_service_limits()),
+            rtx3090_setup(
+                BackendName::Cuda,
+                ReleaseRate::of_machine(None),
+                ModelPolicy::default(),
+                standard_service_limits(),
+            ),
             room,
         );
         setup.measurements = synthetic_measurements();
@@ -905,23 +1104,41 @@ fn a_streamed_fit_reports_its_tier_growth_as_cache() {
             &[],
             PROFILE_SEQUENCES,
         )
-            .unwrap_or_else(|error| panic!("operational failure: {error}"))
+        .unwrap_or_else(|error| panic!("operational failure: {error}"))
         {
-            ModelAssessment::Assessed { execution: ModelExecution::Fits { fit, residency: ModelResidency::Streamed { shares, .. } }, .. } => {
-                (fit, shares)
-            }
+            ModelAssessment::Assessed {
+                execution:
+                    ModelExecution::Fits {
+                        fit,
+                        residency: ModelResidency::Streamed { shares, .. },
+                    },
+                ..
+            } => (fit, shares),
             assessed => panic!("Qwen3.6 35B fits the RTX 3090 streamed: {assessed:?}"),
         }
     };
-    let host_of = |fit: &ExecutionFit| fit.domains.iter().find(|domain| domain.role == DomainRole::Staging).cloned().unwrap();
+    let host_of = |fit: &ExecutionFit| {
+        fit.domains
+            .iter()
+            .find(|domain| domain.role == DomainRole::Staging)
+            .cloned()
+            .unwrap()
+    };
     let (fit, shares) = assess(None);
     let bank = fit.bank.as_ref().expect("a streamed fit reports its bank");
     let &ColdSource::HostTier { slots, cache_bytes } = shares.cold() else {
         panic!("host RAM holds a tier: {shares:?}");
     };
     assert_eq!(slots, bank.host_slots);
-    assert_eq!(cache_bytes, bank.host_cache(slots).unwrap(), "the cache is the growth the plan chose");
-    assert!(cache_bytes > 0, "room for the ceiling grows the tier past its floor");
+    assert_eq!(
+        cache_bytes,
+        bank.host_cache(slots).unwrap(),
+        "the cache is the growth the plan chose"
+    );
+    assert!(
+        cache_bytes > 0,
+        "room for the ceiling grows the tier past its floor"
+    );
     let host = host_of(&fit);
     assert!(
         host.required_bytes + cache_bytes <= host.capacity_bytes,
@@ -935,8 +1152,17 @@ fn a_streamed_fit_reports_its_tier_growth_as_cache() {
         !matches!(floor_shares.cold(), ColdSource::HostTier { cache_bytes, .. } if *cache_bytes > 0),
         "a host room of the floor grows no cache: {floor_shares:?}"
     );
-    let required = |fit: &ExecutionFit| fit.domains.iter().map(|domain| (domain.role, domain.required_bytes)).collect::<Vec<_>>();
-    assert_eq!(required(&floor_fit), required(&fit), "the tier's growth is no store's required bytes");
+    let required = |fit: &ExecutionFit| {
+        fit.domains
+            .iter()
+            .map(|domain| (domain.role, domain.required_bytes))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        required(&floor_fit),
+        required(&fit),
+        "the tier's growth is no store's required bytes"
+    );
     assert_eq!(floor_fit.breakdown, fit.breakdown);
 }
 
@@ -958,11 +1184,18 @@ fn a_bank_shrunk_to_fit_keeps_its_host_tier() {
     else {
         panic!("Qwen3.6 35B is assessed");
     };
-    let ModelExecution::Fits { residency: ModelResidency::Streamed { shares, .. }, .. } = &execution else {
+    let ModelExecution::Fits {
+        residency: ModelResidency::Streamed { shares, .. },
+        ..
+    } = &execution
+    else {
         panic!("Qwen3.6 35B fits the RTX 3090 streamed: {execution:?}");
     };
     assert!(shares.slots() < shares.experts().get(), "{shares:?}");
-    assert!(matches!(shares.cold(), ColdSource::HostTier { .. }), "{shares:?}");
+    assert!(
+        matches!(shares.cold(), ColdSource::HostTier { .. }),
+        "{shares:?}"
+    );
 }
 
 /// A 4-bit MoE on a 24 GB device holds as much of its bank as the room
@@ -979,30 +1212,59 @@ fn a_bank_shrunk_to_fit_keeps_its_host_tier() {
 fn a_q4_moe_on_24_gb_holds_its_bank_and_a_merged_pass() {
     let scratch = Scratch::new("qwen36-3090-settle");
     let package = qwen36_35b(&scratch);
-    let mut setup = rtx3090_setup(BackendName::Cuda, ReleaseRate::of_machine(None), ModelPolicy::default(), standard_service_limits());
+    let mut setup = rtx3090_setup(
+        BackendName::Cuda,
+        ReleaseRate::of_machine(None),
+        ModelPolicy::default(),
+        standard_service_limits(),
+    );
     setup.measurements = synthetic_measurements();
-    let prepared = prepare_model_assessment(&package, &setup.structure).unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let prepared = prepare_model_assessment(&package, &setup.structure)
+        .unwrap_or_else(|error| panic!("operational failure: {error}"));
     let PreparedModelAssessment::Planned { execution, .. } = &prepared else {
         panic!("Qwen3.6 35B is planned on the RTX 3090");
     };
     let definition = execution.definition();
     let draft = execution.draft();
     let structure = &setup.structure;
-    let device = structure.topology.resolve(draft.device().selector()).unwrap();
-    let fit = execution_memory_charge(definition, draft).unwrap().assess_fit(&structure.topology, device, &structure.status).unwrap();
-    let allocation = fit.domains.iter().find(|domain| domain.role == DomainRole::Allocation).unwrap();
+    let device = structure
+        .topology
+        .resolve(draft.device().selector())
+        .unwrap();
+    let fit = execution_memory_charge(definition, draft)
+        .unwrap()
+        .assess_fit(&structure.topology, device, &structure.status)
+        .unwrap();
+    let allocation = fit
+        .domains
+        .iter()
+        .find(|domain| domain.role == DomainRole::Allocation)
+        .unwrap();
     let bound = allocation.capacity_bytes;
     let budget = MemoryBudget::fixed(bound, None);
     let prices = magnitude_engine::planning::plan_prices(&setup.measurements, draft);
     let (planned, ()) = draft
-        .with_held_experts(definition, HeldBound::room(bound), &prices, &budget, |_, _| {
-            Ok::<_, AssessmentError>(Ok(()))
-        })
+        .with_held_experts(
+            definition,
+            HeldBound::room(bound),
+            &prices,
+            &budget,
+            |_, _| Ok::<_, AssessmentError>(Ok(())),
+        )
         .unwrap()
         .unwrap_or_else(|no| panic!("Qwen3.6 35B streams on the RTX 3090: {no:?}"));
-    let bank = planned.draft().load().expert_bank().expect("a routed load banks its experts");
+    let bank = planned
+        .draft()
+        .load()
+        .expert_bank()
+        .expect("a routed load banks its experts");
     let device_weights = |slots: u64| {
-        let load = planned.draft().load().clone().with_bank_slots(slots, slots).unwrap();
+        let load = planned
+            .draft()
+            .load()
+            .clone()
+            .with_bank_slots(slots, slots)
+            .unwrap();
         load.weight_bytes().unwrap() - load.host_tier_bytes().unwrap()
     };
     assert!(
@@ -1015,11 +1277,26 @@ fn a_q4_moe_on_24_gb_holds_its_bank_and_a_merged_pass() {
         device_weights(bank.ceiling),
         device_weights(bank.ceiling + 1),
     );
-    assert!(bank.ceiling >= 230, "24 GB card holds almost every expert: {} of {}", bank.ceiling, bank.widest().get());
-    assert!((186..=192).contains(&bank.slots), "{} slots: the bank holds the most slots the room admits", bank.slots);
+    assert!(
+        bank.ceiling >= 230,
+        "24 GB card holds almost every expert: {} of {}",
+        bank.ceiling,
+        bank.widest().get()
+    );
+    assert!(
+        (186..=192).contains(&bank.slots),
+        "{} slots: the bank holds the most slots the room admits",
+        bank.slots
+    );
     let limits = planned.draft().policy().limits();
-    let region = *magnitude_executor::batching::row_classes(limits.max_launch_rows).last().unwrap() as u64;
-    assert!(bank.pass.get() as u64 * region >= 512, "{:?} of {region} rows", bank.pass);
+    let region = *magnitude_executor::batching::row_classes(limits.max_launch_rows)
+        .last()
+        .unwrap() as u64;
+    assert!(
+        bank.pass.get() as u64 * region >= 512,
+        "{:?} of {region} rows",
+        bank.pass
+    );
 }
 
 /// A streamed fit is priced on the expert bank it was classed streamed
@@ -1035,25 +1312,87 @@ fn a_streamed_fit_is_priced_on_the_bank_it_was_held_in() {
     let scratch = Scratch::new("streamed-own-bank");
     let package = qwen36_35b(&scratch);
     let (_, _, resident) = assess_qwen36_35b(&package, None);
-    let ModelExecution::Fits { fit: ExecutionFit { domains, .. }, .. } = resident else {
+    let ModelExecution::Fits {
+        fit: ExecutionFit { domains, .. },
+        ..
+    } = resident
+    else {
         panic!("Qwen3.6 35B fits the M4 Pro resident: {resident:?}");
     };
-    let allocation = domains.iter().find(|domain| domain.role == DomainRole::Allocation).unwrap();
-    let room = |bytes| within_host(m4_pro_setup(ReleaseRate::of_machine(None), ModelPolicy::default(), standard_service_limits()), Some(bytes));
-    let prepared = prepare_model_assessment(&package, &room(allocation.capacity_bytes - 1).structure).unwrap_or_else(|error| panic!("operational failure: {error}"));
-    let PreparedModelAssessment::Planned { execution: whole, .. } = &prepared else {
+    let allocation = domains
+        .iter()
+        .find(|domain| domain.role == DomainRole::Allocation)
+        .unwrap();
+    let room = |bytes| {
+        within_host(
+            m4_pro_setup(
+                ReleaseRate::of_machine(None),
+                ModelPolicy::default(),
+                standard_service_limits(),
+            ),
+            Some(bytes),
+        )
+    };
+    let prepared =
+        prepare_model_assessment(&package, &room(allocation.capacity_bytes - 1).structure)
+            .unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let PreparedModelAssessment::Planned {
+        execution: whole, ..
+    } = &prepared
+    else {
         panic!("Qwen3.6 35B is planned");
     };
-    let whole_weights = whole.draft().load().clone().unbanked().weight_bytes().unwrap();
+    let whole_weights = whole
+        .draft()
+        .load()
+        .clone()
+        .unbanked()
+        .weight_bytes()
+        .unwrap();
     let mut setup = room(whole_weights - 4_000_000_000);
-    let figures = StreamedFigures { read: ReadLine::new(1e-4, 1. / 3e9).unwrap(), memory: None, site: None, convert: Some(1. / 100e9), transfer: None, routed_zerocopy: None, sm_pull_bulk: None, transfer_stall_share: None, tier_copy: None };
-    setup.measurements = Measurements::Measured { costs: Arc::new(synthetic::costs()), records: Arc::default(), pending: false, streamed: Priced::Measured(figures) };
-    let assessed = finish_model_assessment(&prepared, &setup, &[], PROFILE_SEQUENCES).unwrap_or_else(|error| panic!("operational failure: {error}"));
-    let ModelAssessment::Assessed { execution: ModelExecution::Fits { residency: ModelResidency::Streamed { performance, floor_performance, .. }, .. }, .. } = assessed else {
+    let figures = StreamedFigures {
+        read: ReadLine::new(1e-4, 1. / 3e9).unwrap(),
+        memory: None,
+        site: None,
+        convert: Some(1. / 100e9),
+        transfer: None,
+        routed_zerocopy: None,
+        sm_pull_bulk: None,
+        transfer_stall_share: None,
+        tier_copy: None,
+    };
+    setup.measurements = Measurements::Measured {
+        costs: Arc::new(synthetic::costs()),
+        records: Arc::default(),
+        pending: false,
+        streamed: Priced::Measured(figures),
+    };
+    let assessed = finish_model_assessment(&prepared, &setup, &[], PROFILE_SEQUENCES)
+        .unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let ModelAssessment::Assessed {
+        execution:
+            ModelExecution::Fits {
+                residency:
+                    ModelResidency::Streamed {
+                        performance,
+                        floor_performance,
+                        ..
+                    },
+                ..
+            },
+        ..
+    } = assessed
+    else {
         panic!("Qwen3.6 35B fits streamed with 4 GB less room: {assessed:?}");
     };
-    assert!(matches!(performance, Performance::Estimated(_)), "{performance:?}");
-    assert!(matches!(floor_performance, Performance::Estimated(_)), "{floor_performance:?}");
+    assert!(
+        matches!(performance, Performance::Estimated(_)),
+        "{performance:?}"
+    );
+    assert!(
+        matches!(floor_performance, Performance::Estimated(_)),
+        "{floor_performance:?}"
+    );
 }
 
 /// The recorded RTX 3090 granting CUDA 8 GB less than its whole memory.
@@ -1074,7 +1413,8 @@ fn within_host(mut setup: AssessmentSetup, room: Option<u64>) -> AssessmentSetup
     let Some(room) = room else {
         return setup;
     };
-    let structure = Arc::get_mut(&mut setup.structure).expect("a fresh setup's structure is its own");
+    let structure =
+        Arc::get_mut(&mut setup.structure).expect("a fresh setup's structure is its own");
     structure.status.sample.host.total = room;
     let selected = &structure.selected;
     structure.selected = magnitude_executor::platform::selected(
@@ -1109,7 +1449,14 @@ fn assess_qwen36_35b(
     package: &ModelPackagePaths,
     room: Option<u64>,
 ) -> (AssessmentSetup, PreparedModelAssessment, ModelExecution) {
-    let mut setup = within_host(m4_pro_setup(ReleaseRate::of_machine(None), ModelPolicy::default(), standard_service_limits()), room);
+    let mut setup = within_host(
+        m4_pro_setup(
+            ReleaseRate::of_machine(None),
+            ModelPolicy::default(),
+            standard_service_limits(),
+        ),
+        room,
+    );
     setup.measurements = synthetic_measurements();
     let prepared = prepare_model_assessment(package, &setup.structure)
         .unwrap_or_else(|error| panic!("operational failure: {error}"));
@@ -1154,14 +1501,21 @@ fn a_model_fits_resident_streamed_or_not_at_all() {
     // holdings the fit's settle grants on the machine's prices. Room short
     // of the resident plan alone would still hold the bank whole beside a
     // smaller pass, which misses nothing.
-    let PreparedModelAssessment::Planned { execution: whole, .. } = &whole else {
+    let PreparedModelAssessment::Planned {
+        execution: whole, ..
+    } = &whole
+    else {
         unreachable!("the model was assessed");
     };
     let whole = whole.draft();
     let whole_weights = whole.load().clone().unbanked().weight_bytes().unwrap();
     assert!(whole_weights < resident_bytes);
     let (setup, prepared, streamed) = assess_qwen36_35b(&package, Some(whole_weights));
-    let ModelExecution::Fits { fit: ExecutionFit { domains, .. }, residency: ModelResidency::Streamed { shares, .. } } = streamed else {
+    let ModelExecution::Fits {
+        fit: ExecutionFit { domains, .. },
+        residency: ModelResidency::Streamed { shares, .. },
+    } = streamed
+    else {
         panic!("Qwen3.6 35B fits streamed: {streamed:?}");
     };
     assert!(domains.iter().all(|domain| domain.remaining_bytes >= 0));
@@ -1172,8 +1526,14 @@ fn a_model_fits_resident_streamed_or_not_at_all() {
     };
     let definition = execution.definition();
     let draft = execution.draft();
-    let Err(PlanError::WeightBound { needed: floor_weights, .. }) =
-        draft.clone().with_bank::<AssessmentMemoryCharge>(definition, Some(WeightBound::Cap(0)), &synthetic_prices())
+    let Err(PlanError::WeightBound {
+        needed: floor_weights,
+        ..
+    }) = draft.clone().with_bank::<AssessmentMemoryCharge>(
+        definition,
+        Some(WeightBound::Cap(0)),
+        &synthetic_prices(),
+    )
     else {
         panic!("no bank holds no weights");
     };
@@ -1183,32 +1543,61 @@ fn a_model_fits_resident_streamed_or_not_at_all() {
     // the same stable fit, holds no more; nor does a plan of half that
     // room, as a release slower than another program's take leaves it
     // while it serves.
-    let allocation = domains.iter().find(|domain| domain.role == DomainRole::Allocation).unwrap();
+    let allocation = domains
+        .iter()
+        .find(|domain| domain.role == DomainRole::Allocation)
+        .unwrap();
     let bound = allocation.capacity_bytes;
     let structure = &setup.structure;
-    let executor = structure.topology.resolve(draft.device().selector()).unwrap();
+    let executor = structure
+        .topology
+        .resolve(draft.device().selector())
+        .unwrap();
     let stable = MemoryBudget::stable(&structure.topology, executor, &structure.status).unwrap();
     let prices = magnitude_engine::planning::plan_prices(&setup.measurements, draft);
     let settled = |budget_bytes: u64| {
         let budget = MemoryBudget::fixed(budget_bytes, None);
         let (planned, ()) = draft
-            .with_held_experts(definition, HeldBound::room(bound), &prices, &budget, |_, charge| {
-                Ok::<_, AssessmentError>(match stable.fit(&structure.topology, executor, charge).unwrap().verdict {
-                    AssessmentFitVerdict::Fits => Ok(()),
-                    AssessmentFitVerdict::DoesNotFit { deficit_bytes, .. } => Err(deficit_bytes),
-                })
-            })
+            .with_held_experts(
+                definition,
+                HeldBound::room(bound),
+                &prices,
+                &budget,
+                |_, charge| {
+                    Ok::<_, AssessmentError>(
+                        match stable
+                            .fit(&structure.topology, executor, charge)
+                            .unwrap()
+                            .verdict
+                        {
+                            AssessmentFitVerdict::Fits => Ok(()),
+                            AssessmentFitVerdict::DoesNotFit { deficit_bytes, .. } => {
+                                Err(deficit_bytes)
+                            }
+                        },
+                    )
+                },
+            )
             .unwrap()
             .unwrap();
         planned.draft().load().expert_bank().unwrap().slots
     };
     let full = settled(bound);
     assert!(full <= shares.slots());
-    let floor_bytes = execution_memory_charge(definition, &draft.clone().streaming::<AssessmentMemoryCharge>(definition, None, &stable).unwrap().streamed(definition, &prices, &MemoryBudget::fixed(bound, None)).unwrap().into_draft())
-        .unwrap()
-        .store_demands(&structure.topology, executor)
-        .unwrap()
-        .allocation_bytes();
+    let floor_bytes = execution_memory_charge(
+        definition,
+        &draft
+            .clone()
+            .streaming::<AssessmentMemoryCharge>(definition, None, &stable)
+            .unwrap()
+            .streamed(definition, &prices, &MemoryBudget::fixed(bound, None))
+            .unwrap()
+            .into_draft(),
+    )
+    .unwrap()
+    .store_demands(&structure.topology, executor)
+    .unwrap()
+    .allocation_bytes();
     let half_extra = bound.saturating_sub(floor_bytes) / 2;
     assert!(settled(floor_bytes + half_extra) <= full);
 
@@ -1218,19 +1607,17 @@ fn a_model_fits_resident_streamed_or_not_at_all() {
         definition,
         None,
         &Priced::Pending(magnitude_executor::assessment::PendingPrices::standing(
-            magnitude_executor::assessment::PointRequest::Costs(magnitude_executor::assessment::CostWalk::Required),
+            magnitude_executor::assessment::PointRequest::Costs(
+                magnitude_executor::assessment::CostWalk::Required,
+            ),
         )),
-    )
-    else {
+    ) else {
         panic!("a streamed plan with pending prices is pending");
     };
 
     // Room for less than the floor's weights alone.
     let (_, _, short) = assess_qwen36_35b(&package, Some(floor_weights / 2));
-    assert!(
-        matches!(short, ModelExecution::DoesNotFit(_)),
-        "{short:?}"
-    );
+    assert!(matches!(short, ModelExecution::DoesNotFit(_)), "{short:?}");
 }
 
 /// A fit's placement is where its weights are held as they run, as stored,
@@ -1248,7 +1635,12 @@ fn a_model_fits_resident_streamed_or_not_at_all() {
 fn a_fits_placement_is_where_its_weights_are_held() {
     let scratch = Scratch::new("qwen36-placement");
     let package = qwen36_35b(&scratch);
-    let total = |fit: &ExecutionFit| fit.placement.device_bytes + fit.placement.host_bytes + fit.placement.disk_bytes + fit.placement.lookup_disk_bytes;
+    let total = |fit: &ExecutionFit| {
+        fit.placement.device_bytes
+            + fit.placement.host_bytes
+            + fit.placement.disk_bytes
+            + fit.placement.lookup_disk_bytes
+    };
     // Each layer's routed experts as stored that fall in `[from, to)` of its
     // expert order, given in slots.
     let experts = |fit: &ExecutionFit, held: &dyn Fn(u64, u64) -> u64| {
@@ -1256,59 +1648,121 @@ fn a_fits_placement_is_where_its_weights_are_held() {
         bank.layers()
             .iter()
             .map(|layer| {
-                let stored = layer.resident.iter().map(|(_, weight)| weight.source_bytes).sum::<u64>();
+                let stored = layer
+                    .resident
+                    .iter()
+                    .map(|(_, weight)| weight.source_bytes)
+                    .sum::<u64>();
                 stored / layer.experts * held(layer.experts, bank.slots.min(layer.experts))
             })
             .sum::<u64>()
     };
 
     let (_, whole, resident) = assess_qwen36_35b(&package, None);
-    let ModelExecution::Fits { fit: resident, residency: ModelResidency::Resident { .. } } = resident else {
+    let ModelExecution::Fits {
+        fit: resident,
+        residency: ModelResidency::Resident { .. },
+    } = resident
+    else {
         panic!("Qwen3.6 35B fits the M4 Pro resident: {resident:?}");
     };
-    let PreparedModelAssessment::Planned { execution: whole, .. } = &whole else {
+    let PreparedModelAssessment::Planned {
+        execution: whole, ..
+    } = &whole
+    else {
         unreachable!("the model was assessed");
     };
     let whole = whole.draft();
-    assert!(whole.load().target().iter().any(|weight| weight.streamed().is_some()), "the token table is streamed by rows");
+    assert!(
+        whole
+            .load()
+            .target()
+            .iter()
+            .any(|weight| weight.streamed().is_some()),
+        "the token table is streamed by rows"
+    );
     let rows = whole.load().unheld_table_bytes().unwrap();
     assert!(rows > 0, "the token table's slots hold some of its rows");
     // Where a fit's table rows go: RAM's file cache when its room takes them.
     let looked_up = |fit: &ExecutionFit| {
-        let room = fit.domains.iter().find(|domain| domain.role == DomainRole::Allocation).unwrap().remaining_bytes;
+        let room = fit
+            .domains
+            .iter()
+            .find(|domain| domain.role == DomainRole::Allocation)
+            .unwrap()
+            .remaining_bytes;
         if room >= rows as i64 { 0 } else { rows }
     };
-    assert_eq!(looked_up(&resident), 0, "unified memory has room for the table beside the model");
-    assert_eq!((resident.placement.host_bytes, resident.placement.disk_bytes, resident.placement.lookup_disk_bytes), (0, 0, 0));
+    assert_eq!(
+        looked_up(&resident),
+        0,
+        "unified memory has room for the table beside the model"
+    );
+    assert_eq!(
+        (
+            resident.placement.host_bytes,
+            resident.placement.disk_bytes,
+            resident.placement.lookup_disk_bytes
+        ),
+        (0, 0, 0)
+    );
 
     let whole_weights = whole.load().clone().unbanked().weight_bytes().unwrap();
     let (_, _, streamed) = assess_qwen36_35b(&package, Some(whole_weights));
-    let ModelExecution::Fits { fit, residency: ModelResidency::Streamed { .. } } = streamed else {
+    let ModelExecution::Fits {
+        fit,
+        residency: ModelResidency::Streamed { .. },
+    } = streamed
+    else {
         panic!("Qwen3.6 35B fits streamed: {streamed:?}");
     };
     let bank = fit.bank.as_ref().unwrap();
-    let unheld = experts(&fit, &|experts, _| experts - bank.slots.max(bank.host_slots).min(experts));
+    let unheld = experts(&fit, &|experts, _| {
+        experts - bank.slots.max(bank.host_slots).min(experts)
+    });
     assert!(unheld > 0);
-    assert_eq!(fit.placement.host_bytes, 0, "unified memory has no host tier");
+    assert_eq!(
+        fit.placement.host_bytes, 0,
+        "unified memory has no host tier"
+    );
     assert_eq!(fit.placement.disk_bytes, unheld, "only experts stream");
     assert_eq!(fit.placement.lookup_disk_bytes, looked_up(&fit));
     assert_eq!(total(&fit), total(&resident));
 
     let mut setup = rtx3090_less_8_gb();
     setup.measurements = synthetic_measurements();
-    let prepared = prepare_model_assessment(&package, &setup.structure).unwrap_or_else(|error| panic!("operational failure: {error}"));
-    let ModelAssessment::Assessed { execution: ModelExecution::Fits { fit, residency: ModelResidency::Streamed { .. } }, .. } =
-        finish_model_assessment(&prepared, &setup, &[], PROFILE_SEQUENCES).unwrap_or_else(|error| panic!("operational failure: {error}"))
+    let prepared = prepare_model_assessment(&package, &setup.structure)
+        .unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let ModelAssessment::Assessed {
+        execution:
+            ModelExecution::Fits {
+                fit,
+                residency: ModelResidency::Streamed { .. },
+            },
+        ..
+    } = finish_model_assessment(&prepared, &setup, &[], PROFILE_SEQUENCES)
+        .unwrap_or_else(|error| panic!("operational failure: {error}"))
     else {
         panic!("Qwen3.6 35B fits the RTX 3090 streamed");
     };
     let bank = fit.bank.as_ref().unwrap();
-    let tier_only = experts(&fit, &|experts, slots| bank.host_slots.min(experts.saturating_sub(slots)));
+    let tier_only = experts(&fit, &|experts, slots| {
+        bank.host_slots.min(experts.saturating_sub(slots))
+    });
     assert!(tier_only > 0, "host RAM holds experts the bank does not");
     // Beside a discrete device the table's rows are cached in host RAM or looked up on disk.
-    let cached = if fit.placement.lookup_disk_bytes == 0 { rows } else { assert_eq!(fit.placement.lookup_disk_bytes, rows); 0 };
+    let cached = if fit.placement.lookup_disk_bytes == 0 {
+        rows
+    } else {
+        assert_eq!(fit.placement.lookup_disk_bytes, rows);
+        0
+    };
     assert_eq!(fit.placement.host_bytes, tier_only + cached);
-    assert_eq!(fit.placement.disk_bytes, experts(&fit, &|experts, slots| experts - (slots + bank.host_slots).min(experts)));
+    assert_eq!(
+        fit.placement.disk_bytes,
+        experts(&fit, &|experts, slots| experts
+            - (slots + bank.host_slots).min(experts))
+    );
     assert_eq!(total(&fit), total(&resident));
 }
 
@@ -1340,6 +1794,7 @@ fn assessment_timing_gate_m4_pro() {
                 .as_ref()
                 .map(|component| scratch.materialize(component)),
             method: fixture.method.into(),
+            audio: None,
         };
 
         let t0 = std::time::Instant::now();
@@ -1386,6 +1841,7 @@ fn assessment_timing_gate_m4_pro() {
                 .as_ref()
                 .map(|component| scratch.materialize(component)),
             method: fixture.method.into(),
+            audio: None,
         };
         magnitude_chat::TemplateBundle::clear_inspection_cache();
         let t0 = std::time::Instant::now();
@@ -1408,12 +1864,20 @@ fn assessment_timing_gate_m4_pro() {
     for (name, prep, fin, tot) in &cold_ms {
         eprintln!("  {name:<48} prepare={prep:6.2}ms  finish={fin:6.2}ms  total={tot:6.2}ms");
     }
-    eprintln!("=== held-out summary: p50={cold_p50:.2}ms  p90={cold_p90:.2}ms  max={cold_max:.2}ms ===");
+    eprintln!(
+        "=== held-out summary: p50={cold_p50:.2}ms  p90={cold_p90:.2}ms  max={cold_max:.2}ms ==="
+    );
 
     #[cfg(not(debug_assertions))]
     {
-        assert!(p90 < 10.0, "p90 assessment latency {p90:.2}ms exceeds 10.0ms bar");
-        assert!(max < 50.0, "max assessment latency {max:.2}ms exceeds 50.0ms bar");
+        assert!(
+            p90 < 10.0,
+            "p90 assessment latency {p90:.2}ms exceeds 10.0ms bar"
+        );
+        assert!(
+            max < 50.0,
+            "max assessment latency {max:.2}ms exceeds 50.0ms bar"
+        );
     }
 }
 
@@ -1457,6 +1921,7 @@ fn assessment_stage_breakdown_m4_pro() {
                 .as_ref()
                 .map(|component| scratch.materialize(component)),
             method: fixture.method.into(),
+            audio: None,
         };
 
         let t0 = std::time::Instant::now();
@@ -1488,9 +1953,15 @@ fn assessment_stage_breakdown_m4_pro() {
 
         eprintln!("--- {name} ---");
         eprintln!("  header_open:        {:8.3} ms", ms(stages.header_open_ns));
-        eprintln!("  chat_inspect:       {:8.3} ms", ms(stages.chat_inspect_ns));
+        eprintln!(
+            "  chat_inspect:       {:8.3} ms",
+            ms(stages.chat_inspect_ns)
+        );
         eprintln!("  admit_other:        {:8.3} ms", ms(stages.admit_other_ns));
-        eprintln!("  plan_resident:      {:8.3} ms", ms(stages.plan_resident_ns));
+        eprintln!(
+            "  plan_resident:      {:8.3} ms",
+            ms(stages.plan_resident_ns)
+        );
         eprintln!("  target:             {:8.3} ms", ms(stages.target_ns));
         eprintln!("  readout:            {:8.3} ms", ms(stages.readout_ns));
         eprintln!(
@@ -1498,39 +1969,102 @@ fn assessment_stage_breakdown_m4_pro() {
             ms(stages.native_head_ns),
             stages.native_head_groups
         );
-        eprintln!("  other_drafter:      {:8.3} ms", ms(stages.other_drafter_ns));
-        eprintln!("  vision_state:       {:8.3} ms", ms(stages.vision_state_ns));
-        eprintln!("  host_process:       {:8.3} ms", ms(stages.host_process_ns));
-        eprintln!("  decode_demand:      {:8.3} ms", ms(stages.decode_demand_ns));
+        eprintln!(
+            "  other_drafter:      {:8.3} ms",
+            ms(stages.other_drafter_ns)
+        );
+        eprintln!(
+            "  vision_state:       {:8.3} ms",
+            ms(stages.vision_state_ns)
+        );
+        eprintln!(
+            "  host_process:       {:8.3} ms",
+            ms(stages.host_process_ns)
+        );
+        eprintln!(
+            "  decode_demand:      {:8.3} ms",
+            ms(stages.decode_demand_ns)
+        );
         eprintln!("  other:              {:8.3} ms", other_ms);
         eprintln!("  prepare_total:      {:8.3} ms", ms(prepare_ns));
         eprintln!("  finish_total:       {:8.3} ms", ms(finish_ns));
         eprintln!("  [admit_inner deep]");
-        eprintln!("    fingerprint:        {:8.3} ms", ms(stages.admit_fingerprint_ns));
-        eprintln!("    unsupported_weights:{:8.3} ms", ms(stages.admit_unsupported_weights_ns));
-        eprintln!("    interpret_target:   {:8.3} ms", ms(stages.admit_interpret_target_ns));
-        eprintln!("    tokenizer_vocab:    {:8.3} ms", ms(stages.admit_tokenizer_vocab_ns));
-        eprintln!("    gguf_templates:     {:8.3} ms", ms(stages.admit_gguf_templates_ns));
-        eprintln!("    admit_drafter:      {:8.3} ms", ms(stages.admit_drafter_ns));
+        eprintln!(
+            "    fingerprint:        {:8.3} ms",
+            ms(stages.admit_fingerprint_ns)
+        );
+        eprintln!(
+            "    unsupported_weights:{:8.3} ms",
+            ms(stages.admit_unsupported_weights_ns)
+        );
+        eprintln!(
+            "    interpret_target:   {:8.3} ms",
+            ms(stages.admit_interpret_target_ns)
+        );
+        eprintln!(
+            "    tokenizer_vocab:    {:8.3} ms",
+            ms(stages.admit_tokenizer_vocab_ns)
+        );
+        eprintln!(
+            "    gguf_templates:     {:8.3} ms",
+            ms(stages.admit_gguf_templates_ns)
+        );
+        eprintln!(
+            "    admit_drafter:      {:8.3} ms",
+            ms(stages.admit_drafter_ns)
+        );
         eprintln!("  [plan_resident deep]");
-        eprintln!("    load_derive:        {:8.3} ms", ms(stages.pr_load_derive_ns));
-        eprintln!("    record_ports:       {:8.3} ms", ms(stages.pr_record_ports_ns));
-        eprintln!("    readout_candidates: {:8.3} ms", ms(stages.pr_readout_candidates_ns));
-        eprintln!("    program_plan:       {:8.3} ms", ms(stages.pr_program_plan_ns));
+        eprintln!(
+            "    load_derive:        {:8.3} ms",
+            ms(stages.pr_load_derive_ns)
+        );
+        eprintln!(
+            "    record_ports:       {:8.3} ms",
+            ms(stages.pr_record_ports_ns)
+        );
+        eprintln!(
+            "    readout_candidates: {:8.3} ms",
+            ms(stages.pr_readout_candidates_ns)
+        );
+        eprintln!(
+            "    program_plan:       {:8.3} ms",
+            ms(stages.pr_program_plan_ns)
+        );
         eprintln!("  [floor_forms deep]");
-        eprintln!("    bank_ceiling:       {:8.3} ms", ms(stages.ff_bank_ceiling_ns));
+        eprintln!(
+            "    bank_ceiling:       {:8.3} ms",
+            ms(stages.ff_bank_ceiling_ns)
+        );
         eprintln!("    rising:             {:8.3} ms", ms(stages.ff_rising_ns));
-        eprintln!("    whole_chains:       {:8.3} ms", ms(stages.ff_whole_chains_ns));
+        eprintln!(
+            "    whole_chains:       {:8.3} ms",
+            ms(stages.ff_whole_chains_ns)
+        );
         eprintln!("  [SizingDraft deep]");
         eprintln!(
             "    counts:             drafts={}  nodes={}  slice_sets={}",
             stages.sd_drafts_built, stages.sd_nodes_enqueued, stages.sd_slice_sets
         );
-        eprintln!("    port_param_spec:    {:8.3} ms", ms(stages.sd_port_param_spec_ns));
-        eprintln!("    enqueue:            {:8.3} ms", ms(stages.sd_enqueue_ns));
-        eprintln!("    operand_links:      {:8.3} ms", ms(stages.sd_operand_links_ns));
-        eprintln!("    storage_compile:    {:8.3} ms", ms(stages.sd_storage_compile_ns));
-        eprintln!("    cover_ports:        {:8.3} ms", ms(stages.sd_cover_ports_ns));
+        eprintln!(
+            "    port_param_spec:    {:8.3} ms",
+            ms(stages.sd_port_param_spec_ns)
+        );
+        eprintln!(
+            "    enqueue:            {:8.3} ms",
+            ms(stages.sd_enqueue_ns)
+        );
+        eprintln!(
+            "    operand_links:      {:8.3} ms",
+            ms(stages.sd_operand_links_ns)
+        );
+        eprintln!(
+            "    storage_compile:    {:8.3} ms",
+            ms(stages.sd_storage_compile_ns)
+        );
+        eprintln!(
+            "    cover_ports:        {:8.3} ms",
+            ms(stages.sd_cover_ports_ns)
+        );
         eprintln!(
             "    scratch_configs:    hit={:8.3} ms ({})  miss={:8.3} ms ({})",
             ms(stages.sd_scratch_configs_hit_ns),
@@ -1545,7 +2079,10 @@ fn assessment_stage_breakdown_m4_pro() {
             ms(stages.sd_sizing_point_miss_ns),
             stages.sd_sizing_point_misses
         );
-        eprintln!("    storage_eval:       {:8.3} ms", ms(stages.sd_storage_eval_ns));
+        eprintln!(
+            "    storage_eval:       {:8.3} ms",
+            ms(stages.sd_storage_eval_ns)
+        );
 
         let mut top_configs: Vec<(&'static str, u64, u64)> = stages
             .sd_configs_by_entry
@@ -1581,12 +2118,8 @@ fn chat_template_inspection_pruning_matches_unpruned_across_manifest() {
     let mut checked = 0usize;
     for fixture in &manifest.fixtures {
         let scratch = Scratch::new(&format!("chat-parity-{}", fixture.name));
-        let target_path = scratch.materialize(
-            fixture
-                .target
-                .first()
-                .expect("a fixture has a target"),
-        );
+        let target_path =
+            scratch.materialize(fixture.target.first().expect("a fixture has a target"));
         let Ok(directory) = inspect_header(&target_path) else {
             continue;
         };
@@ -1608,7 +2141,10 @@ fn chat_template_inspection_pruning_matches_unpruned_across_manifest() {
         );
         checked += 1;
     }
-    assert!(checked > 0, "expected at least one fixture with a chat template");
+    assert!(
+        checked > 0,
+        "expected at least one fixture with a chat template"
+    );
 }
 
 #[test]
@@ -1637,8 +2173,9 @@ fn infeasible_8x_512k_workload_on_24gb_reports_unavailable_instead_of_fallback_t
     let prepared = prepare_model_assessment(&package, &setup.structure)
         .unwrap_or_else(|error| panic!("operational failure: {error}"));
     // At 1 sequence, explicit 524288 context fits streamed on 24 GiB RTX 3090 and yields Estimated performance.
-    let single = finish_model_assessment_at_tiers(&prepared, &setup, Some(&[524_288]), &[524_288], 1)
-        .unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let single =
+        finish_model_assessment_at_tiers(&prepared, &setup, Some(&[524_288]), &[524_288], 1)
+            .unwrap_or_else(|error| panic!("operational failure: {error}"));
     let ModelAssessment::Assessed {
         execution:
             ModelExecution::Fits {
@@ -1656,13 +2193,20 @@ fn infeasible_8x_512k_workload_on_24gb_reports_unavailable_instead_of_fallback_t
         panic!("1x 524288 fits streamed on 24 GiB RTX 3090: {single:?}");
     };
     assert_eq!(fit.fit_context_tokens, 524_288);
-    assert!(matches!(single_perf, Performance::Estimated(_)), "{single_perf:?}");
-    assert!(matches!(single_floor, Performance::Estimated(_)), "{single_floor:?}");
+    assert!(
+        matches!(single_perf, Performance::Estimated(_)),
+        "{single_perf:?}"
+    );
+    assert!(
+        matches!(single_floor, Performance::Estimated(_)),
+        "{single_floor:?}"
+    );
 
     // At 8 sequences x 524288 depth, 24 GiB cannot hold KV + floor bank: must report Unavailable,
     // never substituting the 1-sequence bank size into Performance::Estimated.
-    let multi = finish_model_assessment_at_tiers(&prepared, &setup, Some(&[524_288]), &[524_288], 8)
-        .unwrap_or_else(|error| panic!("operational failure: {error}"));
+    let multi =
+        finish_model_assessment_at_tiers(&prepared, &setup, Some(&[524_288]), &[524_288], 8)
+            .unwrap_or_else(|error| panic!("operational failure: {error}"));
     let ModelAssessment::Assessed {
         execution:
             ModelExecution::Fits {
@@ -1797,7 +2341,10 @@ fn partial_offload_1m_context_speed_matches_placement_and_is_slower_than_128k() 
             ..
         } = &rung.execution
         else {
-            panic!("expected streamed estimated rung for {tokens}: {:?}", rung.execution);
+            panic!(
+                "expected streamed estimated rung for {tokens}: {:?}",
+                rung.execution
+            );
         };
         samples
             .iter()

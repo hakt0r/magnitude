@@ -86,6 +86,8 @@ mod windowed_conveyor_tests;
 mod test_support;
 mod operation;
 pub use operation::LaunchWork;
+pub use token2wav::Token2WavTimings;
+pub use tts::{TtsChunk, TtsChunkInput, TtsConditionToken, TtsSampling};
 mod operators;
 mod planning;
 pub mod programs;
@@ -93,15 +95,18 @@ mod progressive;
 mod shortlist;
 mod slot_directory;
 mod storage_thread;
-mod two_row;
 mod stored_table;
 mod streamed_table;
+mod token2wav;
+mod tts;
+mod two_row;
 pub use programs::{
-    Chain, CommitSpan, CompletedHeadWork, CompletedImportWork, CompletedStateWork, CompletedTargetWork,
-    CompletedVisionWork, GraphError, HeadProgram, ImportProgram, PlannedSealedGraphs,
-    PreparedDraftGraphs, PreparedDrafterGraphs, PreparedHeadGraphs, PreparedStateCopyGraphs,
-    PreparedTargetGraphs, PreparedTargetReadoutGraphs, PreparedVisionGraphs, SealReport,
-    SealedGraphsHeap, StateProgram, TargetOutput, TargetProgram, VisionProgram,
+    AudioProgram, Chain, CommitSpan, CompletedAudioWork, CompletedHeadWork, CompletedImportWork,
+    CompletedStateWork, CompletedTargetWork, CompletedVisionWork, GraphError, HeadProgram,
+    ImportProgram, PlannedSealedGraphs, PreparedAudioGraphs, PreparedDraftGraphs,
+    PreparedDrafterGraphs, PreparedHeadGraphs, PreparedStateCopyGraphs, PreparedTargetGraphs,
+    PreparedTargetReadoutGraphs, PreparedVisionGraphs, SealReport, SealedGraphsHeap, StateProgram,
+    TargetOutput, TargetProgram, VisionProgram,
 };
 pub mod platform;
 mod process;
@@ -117,11 +122,11 @@ pub use experts::derived::{import_host_slots, import_slots, import_slots_with_de
 pub use seismic::ProcessId;
 pub use stored_table::{Prefetched, TableWaits};
 pub use device_resources::{
-    ConditioningRange, ConditioningRef, FeatureRef, ImageRef, LogitsRef, ResourceDomain,
+    AudioRef, ConditioningRange, ConditioningRef, FeatureRef, ImageRef, LogitsRef, ResourceDomain,
     ResourceError, WeakFeatureRef,
 };
 pub use domain::{
-    MEMORY_TRACE, BankHolding, BankResize, BankResized, BankStep, DrafterYieldSignal, Followed, FrontRegime, MemoryStanding, PrefixValuation, StreamedVerifyPrior, TwoRowPricing, Yielded, TableResidency, DeviceReader, LoadRoom, MachineReading, DomainError, DomainRequirements, DomainReservation, ExecutorDomain, Unchained,
+    MEMORY_TRACE, AudioFlight, BankHolding, BankResize, BankResized, BankStep, DrafterYieldSignal, Followed, FrontRegime, MemoryStanding, PrefixValuation, StreamedVerifyPrior, TwoRowPricing, Yielded, TableResidency, DeviceReader, LoadRoom, MachineReading, DomainError, DomainRequirements, DomainReservation, ExecutorDomain, Unchained,
     ExpertMeasures, LoadCosts, LoadMeasures, ExpertCover, ExpertResidency, ExpertResizes, HeldBy, HostResidency, ThreadHeld, OptionalComponent,
     ExpertTargets, HeadFlight, LaunchDuration, LoadCharge, MemoryRead, MemoryReading, MemoryResponse, NativeFamily, OpenRequirements,
     PendingOperationOutcome, PhysicalDecision, PrimingCompletionFlight, ProgramFamily,
@@ -141,11 +146,13 @@ pub use kernel_cache::{
 };
 pub use lanes::ConditioningSlice;
 pub use lanes::{
-    FrontFeatures, FrontReads, HeadConditioning, HeadLaunchCore, HeadLaunchInputs, HeadState, ImportLaunchCore,
-    ImportLaunchInputs, ResidentWeightSlot, SlotGuess, StateLaunchCore, StateLaunchInputs, StateWork,
-    TargetHistoryRead, TargetHostSlot, TargetLaunchCore, TargetLaunchInputs, TargetLaunchWorkspace, TargetReads,
-    TargetSlot, TargetSlotsIter, TargetTokens, ValidatedHeadLaunch, ValidatedImportLaunch, ValidatedStateLaunch,
-    ValidatedTargetLaunch, ValidatedVisionLaunch, VisionLaunchCore, VisionLaunchInputs,
+    AudioLaunchCore, AudioLaunchInputs, FrontFeatures, FrontReads, HeadConditioning, HeadLaunchCore,
+    HeadLaunchInputs, HeadState, ImportLaunchCore, ImportLaunchInputs, ResidentWeightSlot, SlotGuess,
+    StateLaunchCore, StateLaunchInputs, StateWork, TargetHistoryRead, TargetHostSlot,
+    TargetLaunchCore, TargetLaunchInputs, TargetLaunchWorkspace, TargetReads, TargetSlot,
+    TargetSlotsIter, TargetTokens, ValidatedAudioLaunch, ValidatedHeadLaunch, ValidatedImportLaunch,
+    ValidatedStateLaunch, ValidatedTargetLaunch, ValidatedVisionLaunch, VisionLaunchCore,
+    VisionLaunchInputs,
 };
 pub use magnitude_batching::{self as batching, Demand, LaunchClass};
 /// Development-only tuning pin for bit-exact measurement runs
@@ -170,6 +177,7 @@ pub use operation::{
     ResourceDomainId, RowResult, Rows, Sampling, SelectSpec, Selected, Shaping, TokenId, WorkKind,
 };
 pub use two_row::{BuiltForm, CHAINED_ROWS, FrontGrant, FrontPass, TwoRowDecode, fronted_requests};
+pub use operators::audio::{AudioEntry, AudioKernel};
 pub use operators::routed::{
     Expansion, ExpertScale, ExpertScales, GeneralRoutedBinding, GeneralRoutedScales, GeneralRoutedShape,
 };
@@ -218,8 +226,8 @@ pub use experts::{LoadComplete, LoadPools};
 pub use residency::{ImportReport, ResidencyStore};
 pub use storage_thread::Releases;
 pub use resident_weights::{
-    ResidencyError, ResidentHead, ResidentOutput, ResidentPlanes, ResidentRoles, ResidentTarget,
-    ResidentVision,
+    ResidencyError, ResidentAudio, ResidentHead, ResidentOutput, ResidentPlanes, ResidentRoles,
+    ResidentTarget, ResidentVision,
 };
 pub use resources::{
     AllocatedResources, AllocationError, GraphOutputOwner, GraphOutputTensor, ImportWorkspaceLease,

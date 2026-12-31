@@ -1,0 +1,18 @@
+// t2w_embed: one invocation per (channel, token row).
+#include <seismic/element.glsl>
+
+void t2w_embed() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= SEISMIC_DIM_D)
+        return;
+    const uint64_t table_base = SEISMIC_PTR(SEISMIC_BUFFER_TABLE);
+    const uint64_t tokens_base = SEISMIC_PTR(SEISMIC_BUFFER_TOKENS);
+    const int raw = element_i32_at(tokens_base + row * SEISMIC_TOKENS_STRIDE_0 * 4ul);
+    const uint64_t token = uint64_t(min(max(raw, 0), int(SEISMIC_DIM_V) - 1));
+    const float value = element_f32_at(table_base
+        + (token * SEISMIC_TABLE_STRIDE_0 + col * SEISMIC_TABLE_STRIDE_1) * 4ul);
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + col * SEISMIC_RESULT_0_STRIDE_1, value);
+}

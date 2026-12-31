@@ -1,0 +1,29 @@
+[package]
+name = "magnitude-duplex-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["ws"] }
+base64.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+magnitude-duplex = { path = "../duplex" }
+magnitude-duplex-runtime = { path = "../duplex-runtime" }
+magnitude-executor = { path = "../executor" }
+seismic-threads.workspace = true
+seismic-threads-tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
+
+[dev-dependencies]
+http-body-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio-tungstenite = "0.29"
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true

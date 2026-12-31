@@ -7,9 +7,7 @@ use crate::{
     Operation, Outcome, PhysicalDecision, PlannedMethod, RequestId, ReservedResources,
     ResidencyStore, ResourceAllocator, ResourceCapacity, ResourceDomainId, ResourceLimits,
     ResourcePlanner, Sampling, SelectSpec, Shaping, TokenId, WorkKind,
-    domain::TargetGraphReservation,
-    platform,
-    test_support::available,
+    domain::TargetGraphReservation, platform, test_support::available,
 };
 use magnitude_artifacts::Package;
 use magnitude_family_contracts::{ModelDefinition, PreparedModelInput};
@@ -38,7 +36,10 @@ enum Mode {
 
 type StepBits = Vec<(Option<Vec<u32>>, Option<Vec<u32>>, Option<crate::Selected>)>;
 
-fn fixture(test: &str, mut definition: ModelDefinition) -> (std::path::PathBuf, Rc<ModelDefinition>, Arc<Package>) {
+fn fixture(
+    test: &str,
+    mut definition: ModelDefinition,
+) -> (std::path::PathBuf, Rc<ModelDefinition>, Arc<Package>) {
     let manifest = streamed_experts_manifest(&definition);
     let directory = std::env::temp_dir().join(format!(
         "magnitude-{test}-{}-{}",
@@ -98,7 +99,10 @@ fn open_domain(
             .unwrap_or_else(|error| panic!("{backend:?}: device opens: {error}")),
     );
     let capacity = ResourceCapacity {
-        domain_bytes: crate::MemoryBudget::of_selected_stable(&selected).unwrap().capacity().min(1024 * 1024 * 1024),
+        domain_bytes: crate::MemoryBudget::of_selected_stable(&selected)
+            .unwrap()
+            .capacity()
+            .min(1024 * 1024 * 1024),
         tensor_operations: crate::TensorOperations::of(selected.info.forms_tensor_operations()),
         allocations: seismic::NativeAllocations::EXACT,
     };
@@ -106,7 +110,10 @@ fn open_domain(
         &selected,
         &package.manifest(),
         definition,
-        ComponentSelection { head: false, vision: false },
+        ComponentSelection {
+            head: false,
+            vision: false,
+        },
         ExecutionPath::Native,
         PlannedMethod::Plain,
         KvCodec::Dense,
@@ -131,7 +138,11 @@ fn open_domain(
                 .unwrap();
             let cap = floor_load.weight_bytes().unwrap();
             draft
-                .with_bank::<crate::AssessmentMemoryCharge>(definition, Some(crate::WeightBound::Cap(cap)), &prices)
+                .with_bank::<crate::AssessmentMemoryCharge>(
+                    definition,
+                    Some(crate::WeightBound::Cap(cap)),
+                    &prices,
+                )
                 .unwrap_or_else(|error| panic!("{backend:?}: {error}"))
                 .into_draft()
         }
@@ -142,19 +153,31 @@ fn open_domain(
                 .unwrap_or_else(|error| panic!("{backend:?}: {error}"))
                 .into_draft();
             let bank = whole.load().expert_bank().expect("whole bank");
-            let windowed_load = whole.load().clone().banked_as(definition, bank, bank.round_records()).unwrap();
+            let windowed_load = whole
+                .load()
+                .clone()
+                .banked_as(definition, bank, bank.round_records())
+                .unwrap();
             let floor = windowed_load.expert_bank().unwrap().floor();
             let floor_load = windowed_load.with_bank_slots(floor, floor).unwrap();
             let cap = floor_load.weight_bytes().unwrap();
             let budget = crate::MemoryBudget::of_selected_stable(&selected).unwrap();
             match draft
                 .clone()
-                .streaming::<crate::AssessmentMemoryCharge>(definition, Some(crate::WeightBound::Cap(cap)), &budget)
+                .streaming::<crate::AssessmentMemoryCharge>(
+                    definition,
+                    Some(crate::WeightBound::Cap(cap)),
+                    &budget,
+                )
                 .and_then(|unplaced| unplaced.streamed(definition, &prices, &budget))
             {
                 Ok(fit) => fit.into_draft(),
                 Err(crate::PlanError::WeightBound { needed, .. }) => draft
-                    .streaming::<crate::AssessmentMemoryCharge>(definition, Some(crate::WeightBound::Cap(needed)), &budget)
+                    .streaming::<crate::AssessmentMemoryCharge>(
+                        definition,
+                        Some(crate::WeightBound::Cap(needed)),
+                        &budget,
+                    )
                     .and_then(|unplaced| unplaced.streamed(definition, &prices, &budget))
                     .unwrap_or_else(|error| panic!("{backend:?}: {error}"))
                     .into_draft(),
@@ -186,7 +209,11 @@ fn open_domain(
     )
     .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     let draft = draft
-        .finalize_readout(definition, programs.readout_choices(), &crate::MemoryBudget::of_selected_stable(&selected).unwrap())
+        .finalize_readout(
+            definition,
+            programs.readout_choices(),
+            &crate::MemoryBudget::of_selected_stable(&selected).unwrap(),
+        )
         .and_then(|draft| draft.finalize_sites(|bank| programs.sited_layers(bank)))
         .unwrap();
     let target_graphs = programs
@@ -221,6 +248,7 @@ fn open_domain(
         &target_readout_graphs,
         programs.drafter_graphs(),
         None,
+        None,
         programs.state_graphs().unwrap(),
     )
     .unwrap();
@@ -230,7 +258,11 @@ fn open_domain(
     let execution = Rc::new(draft.admit(resources_plan).unwrap());
     let identity = ResourceDomainId::new("windowed-conveyor").unwrap();
     let programs = Rc::new(programs);
-    let ledgers = crate::domain::fixtures::fixture_ledgers(&device, &execution, &seismic::Devices::discover(&[]).unwrap());
+    let ledgers = crate::domain::fixtures::fixture_ledgers(
+        &device,
+        &execution,
+        &seismic::Devices::discover(&[]).unwrap(),
+    );
     let mut recorded = crate::memory::ledger::Recorded::default();
     let scratch = execution.resources().scratch_demand().unwrap();
     let resources = crate::domain::fixtures::fixture_charged(
@@ -248,6 +280,7 @@ fn open_domain(
                 programs.target_readout_graphs().unwrap(),
                 programs.drafter_graphs(),
                 None,
+                None,
                 programs.state_graphs().unwrap(),
                 &ledgers,
             )
@@ -257,15 +290,45 @@ fn open_domain(
     let load = execution.load();
     let demand = match load.expert_bank() {
         Some(bank) => {
-            let slots = if bank.whole() { bank.slots } else { bank.floor() };
-            load.clone().with_load_slots(slots, 0).unwrap().target_weight_demand()
+            let slots = if bank.whole() {
+                bank.slots
+            } else {
+                bank.floor()
+            };
+            load.clone()
+                .with_load_slots(slots, 0)
+                .unwrap()
+                .target_weight_demand()
         }
         None => load.target_weight_demand(),
     }
     .unwrap();
-    let mut weights = ledgers.changes().change(|keeping| ledgers.claim(&keeping.claims(), &device, crate::memory::ledger::CommittedKind::Load, demand)).unwrap();
-    let host_tables = crate::memory::ClaimDemand { host: load.host_table_bytes().unwrap(), ..Default::default() };
-    let host_tables = ledgers.changes().change(|keeping| ledgers.claim(&keeping.claims(), &device, crate::memory::ledger::CommittedKind::Load, host_tables)).unwrap();
+    let mut weights = ledgers
+        .changes()
+        .change(|keeping| {
+            ledgers.claim(
+                &keeping.claims(),
+                &device,
+                crate::memory::ledger::CommittedKind::Load,
+                demand,
+            )
+        })
+        .unwrap();
+    let host_tables = crate::memory::ClaimDemand {
+        host: load.host_table_bytes().unwrap(),
+        ..Default::default()
+    };
+    let host_tables = ledgers
+        .changes()
+        .change(|keeping| {
+            ledgers.claim(
+                &keeping.claims(),
+                &device,
+                crate::memory::ledger::CommittedKind::Load,
+                host_tables,
+            )
+        })
+        .unwrap();
     let pools = crate::LoadPools::open(&device, &ledgers, &execution).unwrap();
     let mut residency = ResidencyStore::for_target(
         device.clone(),
@@ -278,18 +341,44 @@ fn open_domain(
     )
     .unwrap();
     let target = weights
-        .allocate(&device, |charges| residency.load_target(charges, definition, package, &host_tables, Box::new(|_, _| ())))
+        .allocate(&device, |charges| {
+            residency.load_target(
+                charges,
+                definition,
+                package,
+                &host_tables,
+                Box::new(|_, _| ()),
+            )
+        })
         .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     recorded.record(weights);
     recorded.record(host_tables);
     let plan = execution.resources().clone();
-    let target_state = plan.allocate_target_state(&seismic::Charges::tally(&device), pools.state_pools()).unwrap();
+    let target_state = plan
+        .allocate_target_state(&seismic::Charges::tally(&device), pools.state_pools())
+        .unwrap();
     let constants = crate::memory::ClaimDemand {
-        device: programs.target_graphs().unwrap().binding_constant_bytes().unwrap(),
+        device: programs
+            .target_graphs()
+            .unwrap()
+            .binding_constant_bytes()
+            .unwrap(),
         ..Default::default()
     };
-    let constants = resources.ledgers().changes().change(|keeping| resources.ledgers().claim(&keeping.claims(), &device, crate::memory::ledger::CommittedKind::Load, constants)).unwrap();
-    let request_slot = crate::domain::fixtures::request_slot(resources.ledgers(), &device, &execution, 0);
+    let constants = resources
+        .ledgers()
+        .changes()
+        .change(|keeping| {
+            resources.ledgers().claim(
+                &keeping.claims(),
+                &device,
+                crate::memory::ledger::CommittedKind::Load,
+                constants,
+            )
+        })
+        .unwrap();
+    let request_slot =
+        crate::domain::fixtures::request_slot(resources.ledgers(), &device, &execution, 0);
     let reader = crate::DeviceReader::open(
         Rc::new(seismic::Devices::discover(&[]).unwrap()),
         release,
@@ -302,6 +391,7 @@ fn open_domain(
         reader,
         programs,
         resources,
+        None,
         None,
         None,
         target,
@@ -318,20 +408,32 @@ fn open_domain(
         .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     let costs = crate::assessment::synthetic::costs();
     fn pending<T>() -> crate::assessment::Priced<T> {
-        crate::assessment::Priced::Pending(crate::assessment::PendingPrices::standing(crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required)))
+        crate::assessment::Priced::Pending(crate::assessment::PendingPrices::standing(
+            crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required),
+        ))
     }
-    let experts = planned.load().expert_bank().map(|bank| crate::ExpertMeasures {
-        lines: pending(),
-        read: pending(),
-        pass: crate::assessment::Priced::Measured(
-            crate::assessment::expert_pass(bank, &costs).expect("synthetic costs price pass"),
-        ),
-        tier_copy: pending(),
-        convert: pending(),
-    });
-    let load_costs = crate::LoadCosts::of(definition, &resident, &planned, &costs).map_err(|error| error.to_string());
+    let experts = planned
+        .load()
+        .expert_bank()
+        .map(|bank| crate::ExpertMeasures {
+            lines: pending(),
+            read: pending(),
+            pass: crate::assessment::Priced::Measured(
+                crate::assessment::expert_pass(bank, &costs).expect("synthetic costs price pass"),
+            ),
+            tier_copy: pending(),
+            convert: pending(),
+        });
+    let load_costs = crate::LoadCosts::of(definition, &resident, &planned, &costs)
+        .map_err(|error| error.to_string());
     domain
-        .measure_load(crate::LoadMeasures { costs: load_costs, experts }, &mut bindings)
+        .measure_load(
+            crate::LoadMeasures {
+                costs: load_costs,
+                experts,
+            },
+            &mut bindings,
+        )
         .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     domain.observe_memory();
     (domain, bindings, ledgers)
@@ -349,7 +451,11 @@ fn prompt_chunk(request: RequestId, chunk: usize, chunks: usize, rows: usize) ->
             .collect(),
         position,
         conditioning: None,
-        demand: if last { demand | crate::batching::Demand::SELECT } else { demand },
+        demand: if last {
+            demand | crate::batching::Demand::SELECT
+        } else {
+            demand
+        },
         select: last
             .then(|| SelectSpec {
                 sampling: Sampling::Greedy,
@@ -401,8 +507,12 @@ fn step_bits(outcome: &Outcome) -> StepBits {
     rows.iter()
         .map(|row| {
             (
-                row.features.as_ref().map(|features| bits(features.read_to_host().unwrap())),
-                row.logits.as_ref().map(|logits| bits(logits.read_to_host().unwrap())),
+                row.features
+                    .as_ref()
+                    .map(|features| bits(features.read_to_host().unwrap())),
+                row.logits
+                    .as_ref()
+                    .map(|logits| bits(logits.read_to_host().unwrap())),
                 row.selected,
             )
         })
@@ -424,7 +534,11 @@ fn run_step(
     let ReservedResources::Target(reservation) = reserved else {
         panic!("{backend:?}: forward reserves target lane");
     };
-    assert_eq!(matches!(reservation, TargetGraphReservation::Claim(_)), claims, "{backend:?}: chain claim");
+    assert_eq!(
+        matches!(reservation, TargetGraphReservation::Claim(_)),
+        claims,
+        "{backend:?}: chain claim"
+    );
     let flight = domain
         .submit_target(bindings, &operations, reservation)
         .unwrap_or_else(|failure| panic!("{backend:?}: {}", failure.error()));
@@ -433,9 +547,18 @@ fn run_step(
         .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     let pending = pending.pop().expect("one operation");
     let outcome = pending.outcome().clone();
-    assert!(!matches!(outcome, Outcome::WeightReadFailed(_)), "{backend:?}: {outcome:?}");
+    assert!(
+        !matches!(outcome, Outcome::WeightReadFailed(_)),
+        "{backend:?}: {outcome:?}"
+    );
     domain
-        .reconcile(pending, PhysicalDecision { accepted_rows: operations[0].row_count(), ahead: crate::AheadVerdict::default() })
+        .reconcile(
+            pending,
+            PhysicalDecision {
+                accepted_rows: operations[0].row_count(),
+                ahead: crate::AheadVerdict::default(),
+            },
+        )
         .unwrap_or_else(|error| panic!("{backend:?}: {error}"));
     (outcome, bindings)
 }
@@ -447,12 +570,29 @@ fn run_workload(
     backend: seismic::BackendName,
     mode: Mode,
 ) -> (Vec<StepBits>, u64, Option<(u64, u64, u64)>) {
-    let (mut domain, mut bindings, ledgers) =
-        open_domain(catalog, definition, package, backend, limits(CHUNK_ROWS, CHUNKS), mode);
+    let (mut domain, mut bindings, ledgers) = open_domain(
+        catalog,
+        definition,
+        package,
+        backend,
+        limits(CHUNK_ROWS, CHUNKS),
+        mode,
+    );
     let (claim, allocated, constants) = domain.arena_terms();
-    assert!(constants > 0 && claim >= constants && claim == allocated, "{backend:?}: arena terms ({claim}, {allocated}, {constants})");
-    assert_eq!(ledgers.device().estimate().accounting_violations(), 0, "{backend:?}: zero device accounting violations at open");
-    assert_eq!(ledgers.host().estimate().accounting_violations(), 0, "{backend:?}: zero host accounting violations at open");
+    assert!(
+        constants > 0 && claim >= constants && claim == allocated,
+        "{backend:?}: arena terms ({claim}, {allocated}, {constants})"
+    );
+    assert_eq!(
+        ledgers.device().estimate().accounting_violations(),
+        0,
+        "{backend:?}: zero device accounting violations at open"
+    );
+    assert_eq!(
+        ledgers.host().estimate().accounting_violations(),
+        0,
+        "{backend:?}: zero host accounting violations at open"
+    );
     let committed_at_open = ledgers.device().estimate().committed();
     let bank_shape = domain
         .expert_bank_plan()
@@ -460,7 +600,9 @@ fn run_workload(
 
     let requests = [RequestId(1), RequestId(2)];
     for request in requests {
-        domain.install_input(request, PreparedModelInput::continuation_only()).unwrap();
+        domain
+            .install_input(request, PreparedModelInput::continuation_only())
+            .unwrap();
         domain.open_served(&mut bindings, request, None).unwrap();
     }
     let mut steps = Vec::new();
@@ -494,8 +636,13 @@ fn run_workload(
     }
     for (request, mut token) in requests.into_iter().zip(selected_tokens) {
         for offset in 0..2 {
-            let (outcome, returned) =
-                run_step(&mut domain, bindings, decode_step(request, token, CHUNKS * CHUNK_ROWS + offset), false, backend);
+            let (outcome, returned) = run_step(
+                &mut domain,
+                bindings,
+                decode_step(request, token, CHUNKS * CHUNK_ROWS + offset),
+                false,
+                backend,
+            );
             bindings = returned;
             let bits = step_bits(&outcome);
             token = match bits.last().and_then(|(_, _, selected)| *selected) {
@@ -506,8 +653,16 @@ fn run_workload(
         }
     }
     domain.observe_memory();
-    assert_eq!(ledgers.device().estimate().accounting_violations(), 0, "{backend:?}: zero device accounting violations after run");
-    assert_eq!(ledgers.host().estimate().accounting_violations(), 0, "{backend:?}: zero host accounting violations after run");
+    assert_eq!(
+        ledgers.device().estimate().accounting_violations(),
+        0,
+        "{backend:?}: zero device accounting violations after run"
+    );
+    assert_eq!(
+        ledgers.host().estimate().accounting_violations(),
+        0,
+        "{backend:?}: zero host accounting violations after run"
+    );
     drop(bindings);
     (steps, committed_at_open, bank_shape)
 }
@@ -527,15 +682,33 @@ fn a_windowed_conveyor_streams_cold_layers_bit_identically_within_its_bounded_le
     {
         let _placement = crate::test_support::process_placement();
         let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
-        for backend in STREAMING_BACKENDS.into_iter().filter(|&backend| available(&catalog, backend)) {
-            let (resident, _, _) = run_workload(&catalog, &definition, &package, backend, Mode::Resident);
-            let (unwindowed, unwindowed_committed, unwindowed_shape) =
-                run_workload(&catalog, &definition, &package, backend, Mode::UnwindowedFloor);
-            let (windowed, windowed_committed, windowed_shape) =
-                run_workload(&catalog, &definition, &package, backend, Mode::WindowedFloor);
+        for backend in STREAMING_BACKENDS
+            .into_iter()
+            .filter(|&backend| available(&catalog, backend))
+        {
+            let (resident, _, _) =
+                run_workload(&catalog, &definition, &package, backend, Mode::Resident);
+            let (unwindowed, unwindowed_committed, unwindowed_shape) = run_workload(
+                &catalog,
+                &definition,
+                &package,
+                backend,
+                Mode::UnwindowedFloor,
+            );
+            let (windowed, windowed_committed, windowed_shape) = run_workload(
+                &catalog,
+                &definition,
+                &package,
+                backend,
+                Mode::WindowedFloor,
+            );
 
             let (uw_slots, uw_widest, uw_windows) = unwindowed_shape.expect("unwindowed bank");
-            assert_eq!((uw_slots, uw_widest, uw_windows), (128, 128, 1), "{backend:?}: unwindowed floor holds all 128 scratch slots");
+            assert_eq!(
+                (uw_slots, uw_widest, uw_windows),
+                (128, 128, 1),
+                "{backend:?}: unwindowed floor holds all 128 scratch slots"
+            );
 
             let (w_slots, w_widest, w_windows) = windowed_shape.expect("windowed bank");
             assert!(
@@ -546,8 +719,14 @@ fn a_windowed_conveyor_streams_cold_layers_bit_identically_within_its_bounded_le
                 windowed_committed < unwindowed_committed,
                 "{backend:?}: windowed floor commits fewer device ledger bytes ({windowed_committed} < {unwindowed_committed})"
             );
-            assert_eq!(unwindowed, resident, "{backend:?}: unwindowed floor bank matches resident bit for bit");
-            assert_eq!(windowed, resident, "{backend:?}: windowed conveyor matches resident bit for bit across prompt groups and decode");
+            assert_eq!(
+                unwindowed, resident,
+                "{backend:?}: unwindowed floor bank matches resident bit for bit"
+            );
+            assert_eq!(
+                windowed, resident,
+                "{backend:?}: windowed conveyor matches resident bit for bit across prompt groups and decode"
+            );
         }
     }
     std::fs::remove_dir_all(&directory).ok();
@@ -584,10 +763,19 @@ fn a_windowed_conveyor_with_expert_output_norm_streams_bit_identically() {
     {
         let _placement = crate::test_support::process_placement();
         let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
-        for backend in STREAMING_BACKENDS.into_iter().filter(|&backend| available(&catalog, backend)) {
-            let (resident, _, _) = run_workload(&catalog, &definition, &package, backend, Mode::Resident);
-            let (windowed, _, windowed_shape) =
-                run_workload(&catalog, &definition, &package, backend, Mode::WindowedFloor);
+        for backend in STREAMING_BACKENDS
+            .into_iter()
+            .filter(|&backend| available(&catalog, backend))
+        {
+            let (resident, _, _) =
+                run_workload(&catalog, &definition, &package, backend, Mode::Resident);
+            let (windowed, _, windowed_shape) = run_workload(
+                &catalog,
+                &definition,
+                &package,
+                backend,
+                Mode::WindowedFloor,
+            );
 
             let (w_slots, w_widest, w_windows) = windowed_shape.expect("windowed bank");
             assert!(

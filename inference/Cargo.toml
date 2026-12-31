@@ -7,6 +7,9 @@ members = [
   "engine",
   "engine/artifacts",
   "engine/chat",
+  "engine/duplex",
+  "engine/duplex-runtime",
+  "engine/duplex-serve",
   "engine/generation",
   "engine/grammar",
   "engine/scheduler",
@@ -218,6 +221,7 @@ opt-level = 3
 [profile.dev.package.magnitude-line-kernels]
 opt-level = 3
 
+
 [profile.dev.package.seismic-lang]
 opt-level = 3
 
@@ -231,6 +235,7 @@ opt-level = 3
 
 [profile.dev.package.seismic-native-tests]
 opt-level = 3
+
 
 # Model headers are hashed and parsed on every Hugging Face and local-model path; unoptimized
 # hashing and gzip compression make development builds and catalog bundle encoding several times

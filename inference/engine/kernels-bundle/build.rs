@@ -83,6 +83,151 @@ const ENTRY_EXCEPTIONS: &[(&str, &[BackendName], &str)] = &[
         &[BackendName::Cuda],
         "single-launch fused decode unit top-k, tail append, and visible-span segment emission for pooled-key attention",
     ),
+    (
+        "audio_conv1d",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the Whisper audio encoder's convolution stem: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "audio_position",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the Whisper audio encoder's absolute position addition: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "audio_linear",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the Whisper audio encoder's dense projection: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "tts_rope",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the TTS Llama half-split rotary embedding: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "tts_attention",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the TTS causal KV-cache attention: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "tts_condition_add",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the TTS semantic-condition merge: this pass provides the CPU and Vulkan forms; Metal and CUDA forms remain",
+    ),
+    (
+        "t2w_unary",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav pointwise activation: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_snake",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav Snake activation: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_axpy",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav linear combination: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_upsample_nearest",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav nearest temporal upsample: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_reflection_prefix",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav left reflection pad: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_modulate",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav adaLN modulation: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_gated_add",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav gated residual: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_l2_normalize",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav row L2 normalization: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_conv",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav dense convolution: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_conv_cached",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav cached causal convolution: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_cache_write",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav convolution cache publish: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_position",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav relative position table: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_time_embed",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav sinusoidal timestep embedding: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_euler_update",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav CFG Euler update: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_phase",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav harmonic phase oscillator: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_source_mix",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav NSF source mix: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_stft",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav 16-point STFT: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_post_istft",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav inverse STFT: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_conformer_attention",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav relative conformer attention: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_dit_attention",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav cached DiT attention: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_dit_pack",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav DiT input packing: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_valid_rows",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav valid-row mask: CPU and Vulkan forms",
+    ),
+    (
+        "t2w_embed",
+        &[BackendName::Cpu, BackendName::Vulkan],
+        "the token2wav token embedding lookup: CPU and Vulkan forms",
+    ),
 ];
 
 /// Expert streaming's entries (routed.seismic's streaming section), on the
@@ -367,8 +512,7 @@ const STREAMING_LIBRARIES: &[(&str, &str)] = &[
 ];
 
 /// Every tree exception: `TREE_EXCEPTIONS`, then `STREAMING_LIBRARIES`.
-fn tree_exceptions() -> impl Iterator<Item = (&'static str, &'static [BackendName], &'static str)>
-{
+fn tree_exceptions() -> impl Iterator<Item = (&'static str, &'static [BackendName], &'static str)> {
     TREE_EXCEPTIONS.iter().copied().chain(
         STREAMING_LIBRARIES
             .iter()
@@ -454,7 +598,10 @@ fn entry_parity(kernels: &Path, natives: &[NativeCoverage]) -> Vec<String> {
             let path = asset.expect("a kernel directory entry").path();
             let entry = path.file_stem().and_then(|stem| stem.to_str());
             if path.is_file() && !entry.is_some_and(|entry| by_entry.contains_key(entry)) {
-                violations.push(format!("`{}` is no entry's asset", relative(kernels, &path).display()));
+                violations.push(format!(
+                    "`{}` is no entry's asset",
+                    relative(kernels, &path).display()
+                ));
             }
         }
     }

@@ -1102,7 +1102,11 @@ impl BankSlotModel {
         let bank = load
             .expert_bank()
             .ok_or_else(|| "a bank slot model requires an expert bank".to_owned())?;
-        let [target_demand, head_weight_demand, vision_weight_demand] = load.weight_demands()?;
+        let [target_demand, head_weight_demand, vision_weight_demand, audio_weight_demand] =
+            load.weight_demands()?;
+        let vision_weight_demand = vision_weight_demand
+            .checked_plus(audio_weight_demand)
+            .ok_or_else(|| "encoder weight demand overflows".to_owned())?;
         let initial_storage = bank.storage_demand()?;
         let target_base_weight_demand = target_demand
             .checked_minus(initial_storage)
@@ -1133,9 +1137,10 @@ impl BankSlotModel {
             .map(|&(_, bytes)| bytes)
             .max()
             .unwrap_or(0)
-            .max(load.target_staging_peak_bytes())
+            .max(load.target_upload_peak_bytes())
             .max(load.head_upload_peak_bytes())
-            .max(load.vision_upload_peak_bytes());
+            .max(load.vision_upload_peak_bytes())
+            .max(load.audio_upload_peak_bytes());
         let qual_peak = AttestedPrograms::qualification_peak_model(load)?;
         let bank_template = bank.clone();
         Ok(Self {

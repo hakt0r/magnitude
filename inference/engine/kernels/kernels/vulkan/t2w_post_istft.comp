@@ -1,0 +1,65 @@
+// t2w_post_istft: one invocation per output sample, combining the overlapping
+// inverse-STFT frames directly.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+#include "lib/core/rotary.glsl"
+
+void t2w_post_istft() {
+    const uint64_t samples = 4ul * (SEISMIC_DIM_F - 1ul);
+    const uint64_t q = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (q >= samples)
+        return;
+    const uint64_t geometry = SEISMIC_PTR(SEISMIC_BUFFER_GEOMETRY);
+    const int slot = int(SEISMIC_PARAM_VALID_SLOT);
+    const int full = int(SEISMIC_DIM_F);
+    const int valid = element_i32_at(geometry + uint64_t(slot) * 4ul);
+    const int frames = clamp(valid, 2, full);
+    const int sample_count = 4 * (frames - 1);
+    if (int(q) >= sample_count) {
+        out_put(SEISMIC_RESULT_0_OUT, q * SEISMIC_RESULT_0_STRIDE_0, 0.0);
+        return;
+    }
+    const int b = int(q) + 8;
+    const int first = b >= 15 ? (b - 12) / 4 : 0;
+    const int last = min(b / 4, frames - 1);
+    const uint64_t post_base = SEISMIC_PTR(SEISMIC_BUFFER_POST);
+    float acc = 0.0;
+    float envelope = 0.0;
+    for (int offset = 0; offset < 4; ++offset) {
+        const int frame = first + offset;
+        if (frame <= last && frame < frames) {
+            const int n = b - 4 * frame;
+            float window_cosine;
+            const float window_sine = rotary_sincos(0.39269908 * float(n), window_cosine);
+            const float window = 0.5 - 0.5 * (window_cosine + window_sine * 0.0);
+            const uint64_t row = post_base
+                + uint64_t(frame) * SEISMIC_POST_STRIDE_0 * 4ul;
+            float sum = 0.0;
+            for (uint64_t bin = 0ul; bin < 9ul; ++bin) {
+                const float log_magnitude = element_f32_at(row + bin * SEISMIC_POST_STRIDE_1 * 4ul);
+                const float magnitude = min(precise_exp(log_magnitude), 100.0);
+                const float raw_phase = element_f32_at(row
+                    + (9ul + bin) * SEISMIC_POST_STRIDE_1 * 4ul);
+                float phase_cosine;
+                const float phase_sine = rotary_sincos(raw_phase, phase_cosine);
+                float cosine;
+                const float sine = rotary_sincos(0.39269908 * float(int(bin) * n), cosine);
+                const float real = magnitude * phase_cosine;
+                const float imag = magnitude * phase_sine;
+                if (bin == 0ul)
+                    sum += real;
+                if (bin == 8ul)
+                    sum += real * ((n % 2) == 0 ? 1.0 : -1.0);
+                if (bin >= 1ul && bin < 8ul)
+                    sum += 2.0 * (real * cosine - imag * sine);
+            }
+            acc = seismic_fma_rn(sum * 0.0625, window, acc);
+            envelope = seismic_fma_rn(window, window, envelope);
+        }
+    }
+    float value = acc;
+    if (envelope > 1.0e-8)
+        value = seismic_div_rn(acc, envelope);
+    out_put(SEISMIC_RESULT_0_OUT, q * SEISMIC_RESULT_0_STRIDE_0, min(max(value, -0.99), 0.99));
+}

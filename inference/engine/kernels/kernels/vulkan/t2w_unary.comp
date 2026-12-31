@@ -1,0 +1,50 @@
+// t2w_unary: one invocation per (column, row), applying the coded pointwise
+// activation.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+#include "lib/core/rotary.glsl"
+
+void t2w_unary() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t columns = SEISMIC_DIM_N;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= columns)
+        return;
+    const float a = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_X)
+        + row * SEISMIC_X_STRIDE_0 * 4ul + col * SEISMIC_X_STRIDE_1 * 4ul);
+    const int code = int(SEISMIC_PARAM_CODE);
+    const float alpha = element_word_f32(SEISMIC_PARAM_ALPHA);
+    float value = a;
+    if (code == 0)
+        value = a * alpha;
+    if (code == 1 && a <= 0.0)
+        value = a * alpha;
+    if (code == 2 && a <= 0.0)
+        value = precise_exp(a) - 1.0;
+    if (code == 3) {
+        const float softplus = a <= 20.0 ? log(1.0 + precise_exp(a)) : a;
+        value = a * (2.0 / (1.0 + precise_exp(-2.0 * softplus)) - 1.0);
+    }
+    if (code == 4)
+        value = a / (1.0 + precise_exp(-a));
+    if (code == 5)
+        value = precise_exp(a);
+    if (code == 6) {
+        float ignored;
+        value = rotary_sincos(a, ignored);
+    }
+    if (code == 7) {
+        float cosine;
+        const float ignored = rotary_sincos(a, cosine);
+        value = cosine + ignored * 0.0;
+    }
+    if (code == 8)
+        value = abs(a);
+    if (code == 9)
+        value = min(max(a, -alpha), alpha);
+    if (code == 10)
+        value = 2.0 / (1.0 + precise_exp(-2.0 * a)) - 1.0;
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + col * SEISMIC_RESULT_0_STRIDE_1, value);
+}

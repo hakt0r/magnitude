@@ -55,19 +55,44 @@ pub struct PackageOptions {
     pub projector: ProjectorSelection,
     /// A separate draft model (DFlash, DSpark) for the target.
     pub draft: Option<PathBuf>,
+    /// An optional audio encoder component.
+    pub audio: Option<PathBuf>,
+    /// An optional TTS decoder component.
+    pub tts: Option<PathBuf>,
+    /// An optional token2wav synthesis component directory, holding
+    /// `encoder.gguf`, `flow_matching.gguf`, `flow_extra.gguf`,
+    /// `causal_hift.gguf` and `prompt_cache.gguf`.
+    pub token2wav_dir: Option<PathBuf>,
 }
 
 impl PackageOptions {
-    pub fn single(
-        target: PathBuf,
-        projector: ProjectorSelection,
-        draft: Option<PathBuf>,
-    ) -> Self {
+    pub fn single(target: PathBuf, projector: ProjectorSelection, draft: Option<PathBuf>) -> Self {
         Self {
             target_shards: vec![target],
             projector,
             draft,
+            audio: None,
+            tts: None,
+            token2wav_dir: None,
         }
+    }
+
+    /// Set the package's audio encoder component.
+    pub fn with_audio(mut self, audio: impl Into<PathBuf>) -> Self {
+        self.audio = Some(audio.into());
+        self
+    }
+
+    /// Set the package's TTS decoder component.
+    pub fn with_tts(mut self, tts: impl Into<PathBuf>) -> Self {
+        self.tts = Some(tts.into());
+        self
+    }
+
+    /// Set the directory holding the package's five token2wav GGUFs.
+    pub fn with_token2wav_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.token2wav_dir = Some(directory.into());
+        self
     }
 
     pub fn target(&self) -> &Path {
@@ -82,15 +107,25 @@ impl PackageOptions {
             ProjectorSelection::Discover => {
                 Package::open_target_shards_discovering_projector(&self.target_shards)
             }
-            ProjectorSelection::Disabled => {
-                Package::open_target_shards(&self.target_shards, None)
-            }
+            ProjectorSelection::Disabled => Package::open_target_shards(&self.target_shards, None),
             ProjectorSelection::Explicit(projector) => {
                 Package::open_target_shards(&self.target_shards, Some(projector))
             }
         }?;
-        match &self.draft {
-            Some(draft) => package.with_draft(draft),
+        let package = match &self.draft {
+            Some(draft) => package.with_draft(draft)?,
+            None => package,
+        };
+        let package = match &self.audio {
+            Some(audio) => package.with_audio(audio)?,
+            None => package,
+        };
+        let package = match &self.tts {
+            Some(tts) => package.with_tts(tts)?,
+            None => package,
+        };
+        match &self.token2wav_dir {
+            Some(directory) => package.with_token2wav_dir(directory),
             None => Ok(package),
         }
     }
@@ -354,7 +389,11 @@ impl ResolvedModelPolicy {
     /// there its MTP head of its own history drafts nothing, its
     /// generations decoding in front passes (`Mtp::fronting`), whatever the
     /// draft policy.
-    pub fn factory(&self, artifact_identity: &str, fronts: bool) -> Result<Arc<dyn Method>, String> {
+    pub fn factory(
+        &self,
+        artifact_identity: &str,
+        fronts: bool,
+    ) -> Result<Arc<dyn Method>, String> {
         self.factory_with_verify_limit(artifact_identity, fronts, self.method.proposals())
     }
 
@@ -384,7 +423,8 @@ impl ResolvedModelPolicy {
             let ResolvedMethod::Mtp { history, .. } = self.method else {
                 return Err("a load fronts only through its MTP head".into());
             };
-            let mut method = mtp(history, artifact_identity, self.method.proposals())?.fronting()?;
+            let mut method =
+                mtp(history, artifact_identity, self.method.proposals())?.fronting()?;
             if let Some(cap) = max_entry_rows {
                 method = method.with_max_entry_rows(cap);
             }
@@ -434,10 +474,7 @@ impl ResolvedModelPolicy {
     /// Align this resolved policy with the drafting width actually prepared by
     /// the loaded executor domain (`ExecutorDomain::execution_method`), so
     /// generation never proposes a block width the loaded graphs did not seal.
-    pub fn capped_to_execution_method(
-        &self,
-        prepared: magnitude_executor::PlannedMethod,
-    ) -> Self {
+    pub fn capped_to_execution_method(&self, prepared: magnitude_executor::PlannedMethod) -> Self {
         let cap_usize = prepared.draft_rows().min(usize::from(u8::MAX));
         let cap = cap_usize as u8;
         let method = self.method.capped_to(cap);
@@ -613,9 +650,7 @@ pub struct ExecutionManifest {
 fn canonical_device_for_selection(selection: &DeviceSelection) -> Option<DeviceRequest> {
     match selection {
         DeviceSelection::Single(req) => Some(*req),
-        DeviceSelection::Mesh(selectors) => {
-            selectors.first().copied().map(DeviceRequest::Selector)
-        }
+        DeviceSelection::Mesh(selectors) => selectors.first().copied().map(DeviceRequest::Selector),
         DeviceSelection::AutoMesh { backend } => Some(match backend {
             Some(b) => DeviceRequest::Backend(*b),
             None => DeviceRequest::Automatic,
@@ -728,7 +763,10 @@ impl<'de> serde::Deserialize<'de> for ExecutionManifest {
                 formatter.write_str("struct ExecutionManifest")
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ExecutionManifest, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<ExecutionManifest, A::Error> {
                 let package = seq
                     .next_element()?
                     .ok_or_else(|| de::Error::invalid_length(0, &self))?;
@@ -789,7 +827,10 @@ impl<'de> serde::Deserialize<'de> for ExecutionManifest {
                 })
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ExecutionManifest, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<ExecutionManifest, A::Error> {
                 let mut package = None;
                 let mut definition = None;
                 let mut model = None;
@@ -994,12 +1035,16 @@ pub struct InputModalities {
     /// Images: the definition has a vision component and its family renders
     /// images in the chat template.
     pub image: bool,
+    /// Audio: the definition has an audio encoder component.
+    #[serde(default)]
+    pub audio: bool,
 }
 
 impl InputModalities {
     pub fn of(family: &dyn ModelFamily, definition: &ModelDefinition) -> Self {
         Self {
             image: definition.vision.is_some() && family.media_placeholder(definition).is_some(),
+            audio: definition.audio.is_some(),
         }
     }
 }
@@ -1067,7 +1112,9 @@ impl ExecutionManifest {
     /// For a manifest no package was opened for, which no load is resolved
     /// from.
     pub fn store(&self) -> &std::path::Path {
-        self.model_store.as_deref().expect("a load's manifest is resolved from its opened package")
+        self.model_store
+            .as_deref()
+            .expect("a load's manifest is resolved from its opened package")
     }
 
     pub fn new(
@@ -1277,8 +1324,8 @@ pub(crate) mod tests {
                 function: GateFunction::Sigmoid,
             },
             query_norm: HeadNorm::Rms(rms(&format!("{p}qn"))),
-            history: vec![HistorySource::visible(HistoryRows::Own(RowProducer::Projected(
-                ProjectedRows {
+            history: vec![HistorySource::visible(HistoryRows::Own(
+                RowProducer::Projected(ProjectedRows {
                     key: weight(&format!("{p}k"), &[2, 2]),
                     value: ValueSource::Projected(weight(&format!("{p}v"), &[2, 2])),
                     key_conv: None,
@@ -1287,8 +1334,8 @@ pub(crate) mod tests {
                     value_norm: ValueNorm::None,
                     domain: TokenDomain::Token,
                     rounding: RowRounding::None,
-                },
-            )))],
+                }),
+            ))],
             rotary: Rotary::Interleaved {
                 width: 2,
                 base: 10_000.0,
@@ -1378,6 +1425,8 @@ pub(crate) mod tests {
             },
             head,
             vision: None,
+            audio: None,
+            tts: None,
             draft: None,
         }
     }
@@ -1653,7 +1702,10 @@ pub(crate) mod tests {
         };
         assert_eq!(served(ModelMethod::Auto, &draft), ModelMethod::DFlash);
         assert_eq!(served(ModelMethod::Plain, &draft), ModelMethod::Plain);
-        assert_eq!(served(ModelMethod::Mtp, &definition(true)), ModelMethod::Mtp);
+        assert_eq!(
+            served(ModelMethod::Mtp, &definition(true)),
+            ModelMethod::Mtp
+        );
     }
 
     /// A separate-draft method names the draft's variant; the package's
@@ -1741,7 +1793,9 @@ pub(crate) mod tests {
         messages: Vec<crate::worker::protocol::HostMessage>,
     ) -> Vec<crate::worker::protocol::HostMessage> {
         use crate::worker::protocol::{HostMessage, WorkerMessage};
-        use crate::worker::transport::{FramedTransport, MessageReceiver, MessageSender, Transport};
+        use crate::worker::transport::{
+            FramedTransport, MessageReceiver, MessageSender, Transport,
+        };
 
         let stream = TestIpcStream::default();
         let (_, mut sender) =
@@ -1754,11 +1808,12 @@ pub(crate) mod tests {
             sender.send(message).unwrap();
         }
         let bytes = stream.0.lock().unwrap().clone();
-        let (mut receiver, _) = FramedTransport::<_, std::io::Sink, HostMessage, WorkerMessage>::new(
-            std::io::Cursor::new(bytes),
-            std::io::sink(),
-        )
-        .split();
+        let (mut receiver, _) =
+            FramedTransport::<_, std::io::Sink, HostMessage, WorkerMessage>::new(
+                std::io::Cursor::new(bytes),
+                std::io::sink(),
+            )
+            .split();
         let mut decoded = Vec::new();
         while let Some(message) = receiver.receive().unwrap() {
             decoded.push(message);
@@ -1786,13 +1841,20 @@ pub(crate) mod tests {
                 unprepared: magnitude_executor::UnpreparedUnits::Report,
             }]);
             assert_eq!(decoded_msgs.len(), 1, "{case}: one frame");
-            let HostMessage::Load { manifest: decoded, .. } = decoded_msgs.pop().unwrap() else {
+            let HostMessage::Load {
+                manifest: decoded, ..
+            } = decoded_msgs.pop().unwrap()
+            else {
                 panic!("{case}: the frame is not the Load sent");
             };
             assert_eq!(decoded.package, manifest.package, "{case}");
             assert_eq!(decoded.definition, manifest.definition, "{case}");
             assert_eq!(decoded.model, manifest.model, "{case}");
-            assert_eq!(format!("{:?}", decoded.service), format!("{:?}", manifest.service), "{case}");
+            assert_eq!(
+                format!("{:?}", decoded.service),
+                format!("{:?}", manifest.service),
+                "{case}"
+            );
             assert_eq!(decoded.path, manifest.path, "{case}");
             assert_eq!(decoded.device, manifest.device, "{case}");
             assert_eq!(decoded.kernel_cache, manifest.kernel_cache, "{case}");
@@ -1828,6 +1890,9 @@ pub(crate) mod tests {
             },
             projector: None,
             draft: None,
+            audio: None,
+            tts: None,
+            token2wav: None,
         };
         let model = ModelPolicy::default().resolve(&definition).unwrap();
         ExecutionManifest::new(
@@ -1902,13 +1967,10 @@ pub(crate) mod tests {
 
     #[test]
     fn legacy_execution_manifest_json_derives_device_selection_and_rejects_mismatch() {
-        let selector: seismic::ExecutorSelector = "cuda:00112233-4455-6677-8899-aabbccddeeff"
-            .parse()
-            .unwrap();
+        let selector: seismic::ExecutorSelector =
+            "cuda:00112233-4455-6677-8899-aabbccddeeff".parse().unwrap();
         let other_selector: seismic::ExecutorSelector =
-            "cuda:ffeeddcc-bbaa-9988-7766-554433221100"
-                .parse()
-                .unwrap();
+            "cuda:ffeeddcc-bbaa-9988-7766-554433221100".parse().unwrap();
         let base = manifest_with_kernel_cache(None)
             .with_device_selection(DeviceSelection::Single(DeviceRequest::Selector(selector)));
         let mut json_val = serde_json::to_value(&base).unwrap();
@@ -1950,7 +2012,10 @@ pub(crate) mod tests {
         .unwrap();
         let err = serde_json::from_value::<ExecutionManifest>(mismatch_single)
             .expect_err("conflicting explicit Single(Selector(B)) must be rejected");
-        assert!(err.to_string().contains("disagrees"), "unexpected err: {err}");
+        assert!(
+            err.to_string().contains("disagrees"),
+            "unexpected err: {err}"
+        );
 
         let mut mismatch_auto_vs_explicit = json_val.clone();
         mismatch_auto_vs_explicit["device"] =
@@ -2012,9 +2077,8 @@ pub(crate) mod tests {
     fn legacy_direct_device_mutation_over_single_automatic_round_trips_ipc_and_json() {
         use crate::worker::protocol::HostMessage;
 
-        let selector: seismic::ExecutorSelector = "cuda:00112233-4455-6677-8899-aabbccddeeff"
-            .parse()
-            .unwrap();
+        let selector: seismic::ExecutorSelector =
+            "cuda:00112233-4455-6677-8899-aabbccddeeff".parse().unwrap();
         let mut manifest = manifest_with_kernel_cache(None)
             .with_device_selection(DeviceSelection::Single(DeviceRequest::Automatic));
         // Direct legacy `.device = Selector(X)` mutation without updating `device_selection`.

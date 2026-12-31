@@ -86,7 +86,9 @@ pub struct Admission {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum HostMessage {
-    Hello { build: EngineBuild },
+    Hello {
+        build: EngineBuild,
+    },
     /// Load `manifest`'s model and serve it. A load never searches: each
     /// tuning unit is prepared from its stored record. At a unit the kernel
     /// cache has no record for, the load does what `unprepared` says: it
@@ -131,11 +133,16 @@ pub enum HostMessage {
     /// on the device's ledger, which cache yields to at once, answered by
     /// `MeasurementRoom` naming `claim` and held until
     /// `ReleaseMeasurementRoom`.
-    ClaimMeasurementRoom { claim: RoomClaimId, bytes: u64 },
+    ClaimMeasurementRoom {
+        claim: RoomClaimId,
+        bytes: u64,
+    },
     /// The measurement job holding the room was started as `process`: its
     /// footprint is credited against the room from now, so its growth is
     /// never read as others'.
-    AttachMeasurementProcess { process: magnitude_executor::ProcessId },
+    AttachMeasurementProcess {
+        process: magnitude_executor::ProcessId,
+    },
     /// The measurement job ended: its room is free again.
     ReleaseMeasurementRoom,
     /// The measurement job stored new records: price the experts again
@@ -180,7 +187,10 @@ pub enum LoadProgress {
     /// Loading and qualifying compiled programs and planning execution graphs for the load.
     Initializing,
     /// Target weight import, in resident bytes. It starts at zero before any import.
-    ImportingWeights { completed_bytes: u64, total_bytes: u64 },
+    ImportingWeights {
+        completed_bytes: u64,
+        total_bytes: u64,
+    },
     /// State allocation, memory policy and warm-up.
     Finalizing,
 }
@@ -308,7 +318,10 @@ pub enum WorkerMessage {
         method: String,
         timings: ExecutionTimings,
     },
-    Failed { request_id: HostRequestId, error: RequestError },
+    Failed {
+        request_id: HostRequestId,
+        error: RequestError,
+    },
     /// `None` when the request is not live in the worker.
     Status {
         request_id: HostRequestId,
@@ -325,21 +338,28 @@ pub enum WorkerMessage {
     /// The answer to `ClaimMeasurementRoom` `claim`, or why the worker
     /// cannot answer it. A claim the host released is answered by no
     /// message, as is one the model's end released (`Unloaded` follows).
-    MeasurementRoom { claim: RoomClaimId, room: Result<RoomAnswer, RequestError> },
+    MeasurementRoom {
+        claim: RoomClaimId,
+        room: Result<RoomAnswer, RequestError>,
+    },
     /// The model stopped serving. Every open request has already received
     /// its terminal outcome; the worker exits after this message.
-    Unloaded { cause: UnloadCause },
+    Unloaded {
+        cause: UnloadCause,
+    },
     /// The scheduler has released the request's execution resources.
-    Retired { request_id: HostRequestId },
+    Retired {
+        request_id: HostRequestId,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::census::{BankResize, ExpertResidency, ServingCensus};
     use crate::error::InsufficientMemory;
     use crate::options::InputModalities;
     use magnitude_executor::StoreAllocation;
-    use crate::census::{BankResize, ExpertResidency, ServingCensus};
 
     fn round_trip<T: Serialize + serde::de::DeserializeOwned>(value: &T) -> T {
         postcard::from_bytes(&postcard::to_allocvec(value).unwrap()).unwrap()
@@ -376,7 +396,10 @@ mod tests {
                             backing: false,
                             last_resize: None,
                         }),
-                        cover: magnitude_executor::ExpertCover { begun: 1, reading: false },
+                        cover: magnitude_executor::ExpertCover {
+                            begun: 1,
+                            reading: false,
+                        },
                         disk_bytes: 11,
                         tables: vec![magnitude_executor::TableResidency {
                             records: 40,
@@ -436,7 +459,10 @@ mod tests {
             },
         };
         assert_eq!(round_trip(&refusal), refusal);
-        let modalities = InputModalities { image: true };
+        let modalities = InputModalities {
+            image: true,
+            audio: false,
+        };
         assert_eq!(round_trip(&modalities), modalities);
     }
 }

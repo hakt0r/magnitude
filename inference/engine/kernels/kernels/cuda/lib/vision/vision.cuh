@@ -59,7 +59,8 @@ __device__ __forceinline__ float activate(int code, float value) {
          : code == 2 ? gelu_erf(value)
          : code == 3 ? gelu_quick(value)
          : code == 4 ? relu_squared(value)
-                     : silu(value);
+         : code == 5 ? silu(value)
+                     : max(value, 0.0f);
 }
 
 // ---------------------------------------------------------------------------

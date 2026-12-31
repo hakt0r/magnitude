@@ -1,19 +1,19 @@
 //! Seismic graph slots for numerical execution and owned import sources.
 
 mod graph;
-pub(crate) use graph::{IdleSlots, Outputs, VisionGrowth};
 pub use graph::{
     GraphOutputOwner, GraphOutputTensor, NativeGraphOutputLease, NativeGraphPool,
     NativeGraphWorkspaceLease, TargetGraphOutputLease, TargetGraphPool, TargetGraphWorkspaceLease,
     VisionGraphPool,
 };
+pub(crate) use graph::{IdleSlots, Outputs, VisionGrowth};
 
 use crate::Stored;
 use crate::programs::graph::readout;
 use crate::{
-    ExecutionPlan, InvariantError, PreparedDrafterGraphs, PreparedStateCopyGraphs,
-    PreparedTargetGraphs, PreparedTargetReadoutGraphs, PreparedVisionGraphs, ResourceDomainId,
-    WeightPlan,
+    ExecutionPlan, InvariantError, PreparedAudioGraphs, PreparedDrafterGraphs,
+    PreparedStateCopyGraphs, PreparedTargetGraphs, PreparedTargetReadoutGraphs,
+    PreparedVisionGraphs, ResourceDomainId, WeightPlan,
 };
 use magnitude_batching::LaunchClass;
 use seismic::Tensor;
@@ -24,6 +24,7 @@ pub enum PoolClass {
     Target(LaunchClass),
     Head(LaunchClass),
     Vision { patch_rows: usize },
+    Audio { frames: usize },
     Import { bytes: u64 },
 }
 
@@ -43,7 +44,10 @@ pub struct ImportWorkspaceLease {
 /// The caller fills it
 /// ([`crate::programs::native_import::fill_staged_source`]) before binding
 /// it as a kernel source.
-pub(crate) unsafe fn import_upload(weight: &WeightPlan, charges: &seismic::Charges) -> Result<Tensor, AllocationError> {
+pub(crate) unsafe fn import_upload(
+    weight: &WeightPlan,
+    charges: &seismic::Charges,
+) -> Result<Tensor, AllocationError> {
     unsafe { Tensor::uninitialized(charges, weight.upload, &source_extents(weight)?) }
         .map_err(AllocationError::Tensor)
 }
@@ -186,6 +190,7 @@ pub struct AllocatedResources {
     target_readout_chunk_graph: NativeGraphPool,
     head_graph: Option<NativeGraphPool>,
     vision_graph: Option<VisionGraphPool>,
+    audio_graph: Option<VisionGraphPool>,
     state_graph: NativeGraphPool,
     /// The ledgers of the stores the device reaches, which the load's
     /// committed claims are taken from: the one handle the load holds.
@@ -242,6 +247,14 @@ impl AllocatedResources {
                 .as_ref()
                 .map_or(Ok(0), VisionGraphPool::committed_bytes)?,
         )
+        .and_then(|bytes| {
+            let audio = self
+                .audio_graph
+                .as_ref()
+                .map_or(Ok(0), VisionGraphPool::committed_bytes)
+                .ok()?;
+            bytes.checked_add(audio)
+        })
         .ok_or("graph pool charge overflows")
     }
 
@@ -296,6 +309,9 @@ impl AllocatedResources {
     pub fn vision_graph(&self) -> Option<&VisionGraphPool> {
         self.vision_graph.as_ref()
     }
+    pub fn audio_graph(&self) -> Option<&VisionGraphPool> {
+        self.audio_graph.as_ref()
+    }
     pub fn state_graph(&self) -> &NativeGraphPool {
         &self.state_graph
     }
@@ -316,7 +332,7 @@ impl AllocatedResources {
                 ReadoutPool::Chunk => &self.target_readout_chunk_graph,
             }),
             crate::domain::ReservationLane::Head => self.head_graph.as_ref(),
-            crate::domain::ReservationLane::Vision => None,
+            crate::domain::ReservationLane::Vision | crate::domain::ReservationLane::Audio => None,
         }
     }
 
@@ -334,23 +350,35 @@ impl AllocatedResources {
     }
 
     /// Per-contract claim demand [`Self::grow_class`] of `slots` allocates.
-    pub(crate) fn class_demand(&self, slots: crate::StartupSlots) -> Result<crate::memory::ClaimDemand, &'static str> {
-        self.class_pools(slots).try_fold(crate::memory::ClaimDemand::default(), |demand, (pool, slots)| {
-            demand
-                .checked_plus(pool.hold_demand(slots)?)
-                .ok_or("a graph class's bytes overflow")
-        })
+    pub(crate) fn class_demand(
+        &self,
+        slots: crate::StartupSlots,
+    ) -> Result<crate::memory::ClaimDemand, &'static str> {
+        self.class_pools(slots).try_fold(
+            crate::memory::ClaimDemand::default(),
+            |demand, (pool, slots)| {
+                demand
+                    .checked_plus(pool.hold_demand(slots)?)
+                    .ok_or("a graph class's bytes overflow")
+            },
+        )
     }
 
     /// What the pools' slots of a class whose pools hold `slots` add to the
     /// device's graph budget beyond those allocated
     /// ([`NativeGraphPool::hold_graphs`]).
-    pub(crate) fn class_graphs(&self, slots: crate::StartupSlots) -> Result<seismic::GraphCensus, &'static str> {
-        self.class_pools(slots).try_fold(seismic::GraphCensus::default(), |census, (pool, slots)| {
-            pool.hold_graphs(slots)
-                .and_then(|graphs| census.plus(graphs))
-                .ok_or("a graph class's graphs overflow")
-        })
+    pub(crate) fn class_graphs(
+        &self,
+        slots: crate::StartupSlots,
+    ) -> Result<seismic::GraphCensus, &'static str> {
+        self.class_pools(slots).try_fold(
+            seismic::GraphCensus::default(),
+            |census, (pool, slots)| {
+                pool.hold_graphs(slots)
+                    .and_then(|graphs| census.plus(graphs))
+                    .ok_or("a graph class's graphs overflow")
+            },
+        )
     }
 
     /// Allocate the pools' slots of a prompt-group class whose pools hold
@@ -380,7 +408,10 @@ impl AllocatedResources {
     /// at least `slots` allocated (e.g. reclaiming a warm `IdleClass` across a
     /// prefill/decode transition). Returns `false` if any pool needs growth.
     pub(crate) fn rehold_class(&self, slots: crate::StartupSlots) -> bool {
-        if !self.class_pools(slots).all(|(pool, slots)| pool.has_allocated(slots)) {
+        if !self
+            .class_pools(slots)
+            .all(|(pool, slots)| pool.has_allocated(slots))
+        {
             return false;
         }
         for (pool, slots) in self.class_pools(slots) {
@@ -392,7 +423,14 @@ impl AllocatedResources {
     /// Hold the floor's class of one place again: the slots beyond it idle
     /// until released ([`Self::release_idle_slots`]).
     pub(crate) fn release_class(&self) {
-        for pool in [Some(&self.target_graph), Some(&self.target_readout_chunk_graph), self.head_graph.as_ref()].into_iter().flatten() {
+        for pool in [
+            Some(&self.target_graph),
+            Some(&self.target_readout_chunk_graph),
+            self.head_graph.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             pool.hold_floor();
         }
     }
@@ -432,7 +470,10 @@ impl AllocatedResources {
         retired: Option<Box<dyn FnOnce() + Send>>,
         wake: crate::CompletionWake,
     ) -> bool {
-        assert!(self.releasing.borrow().is_none(), "a graph slot release begins only once the one before it finished");
+        assert!(
+            self.releasing.borrow().is_none(),
+            "a graph slot release begins only once the one before it finished"
+        );
         let mut idle = IdleSlots::default();
         for pool in [
             Some(&self.target_graph),
@@ -448,6 +489,9 @@ impl AllocatedResources {
         }
         if let Some(vision) = self.vision_graph.as_ref() {
             vision.release_idle(&mut idle);
+        }
+        if let Some(audio) = self.audio_graph.as_ref() {
+            audio.release_idle(&mut idle);
         }
         let slots = idle.len();
         let has_retired = retired.is_some();
@@ -504,9 +548,19 @@ impl AllocatedResources {
     /// while it runs or where none was begun.
     pub(crate) fn released_slots(&self) -> Option<SlotsReleased> {
         let mut releasing = self.releasing.borrow_mut();
-        let (bytes, released) = releasing.as_ref()?.done.lock().expect("graph slot release outcome").take()?;
+        let (bytes, released) = releasing
+            .as_ref()?
+            .done
+            .lock()
+            .expect("graph slot release outcome")
+            .take()?;
         let SlotsReleasing { slots, began, .. } = releasing.take().expect("a release in hand");
-        Some(SlotsReleased { slots, bytes, began, released })
+        Some(SlotsReleased {
+            slots,
+            bytes,
+            began,
+            released,
+        })
     }
 
     /// Enable `decode_copies = 2` on pools after all mandatory startup capacity
@@ -542,8 +596,11 @@ impl AllocatedResources {
             let Some(extra_census) = pool.decode_extra_census() else {
                 continue;
             };
-            let Ok(extra) = crate::planning::graph_demand(device.graph_cost(), device.graph_budget(), extra_census)
-            else {
+            let Ok(extra) = crate::planning::graph_demand(
+                device.graph_cost(),
+                device.graph_budget(),
+                extra_census,
+            ) else {
                 continue;
             };
             let fits = if unified {
@@ -556,7 +613,8 @@ impl AllocatedResources {
             };
             if fits && pool.try_enable_decode_copies(2) {
                 if unified {
-                    device_free = device_free.saturating_sub(extra.device.saturating_add(extra.upload));
+                    device_free =
+                        device_free.saturating_sub(extra.device.saturating_add(extra.upload));
                     upload_free = device_free;
                 } else {
                     device_free = device_free.saturating_sub(extra.device);
@@ -597,6 +655,9 @@ impl AllocatedResources {
         if let Some(vision) = self.vision_graph.as_ref() {
             vision.release_idle(&mut idle);
         }
+        if let Some(audio) = self.audio_graph.as_ref() {
+            audio.release_idle(&mut idle);
+        }
         if idle.len() == 0 && retired.is_none() && cache.is_empty() {
             return;
         }
@@ -610,20 +671,51 @@ impl AllocatedResources {
     }
 
     /// Synchronously free all idle (unlent) activation and output slots in
-    /// `VisionGraphPool`, releasing their device/upload storage and ledger
-    /// claims immediately. Joins any active `Changes::change` on the owner
-    /// thread.
+    /// `VisionGraphPool` (and the audio pool), releasing their device/upload
+    /// storage and ledger claims immediately.
     pub(crate) fn release_idle_vision_slots_now(&self) {
-        let Some(vision) = self.vision_graph.as_ref() else {
+        self.release_encoder_slots_now(self.vision_graph.as_ref());
+        self.release_encoder_slots_now(self.audio_graph.as_ref());
+    }
+
+    fn release_encoder_slots_now(&self, pool: Option<&VisionGraphPool>) {
+        let Some(pool) = pool else {
             return;
         };
         let mut idle = IdleSlots::default();
-        vision.release_idle(&mut idle);
+        pool.release_idle(&mut idle);
         if idle.len() == 0 {
             return;
         }
         self.ledgers.changes().clone().change(|_| {
             let _ = idle.release();
+        });
+    }
+
+    pub(crate) fn release_idle_audio_slots_except(&self, keep_frames: u64) {
+        let Some(audio) = self.audio_graph.as_ref() else {
+            return;
+        };
+        let mut idle = IdleSlots::default();
+        audio.release_idle_except(keep_frames, &mut idle);
+        if idle.len() == 0 {
+            return;
+        }
+        self.ledgers.changes().clone().change(|_| {
+            let _ = idle.release();
+        });
+    }
+
+    pub(crate) fn keep_audio_class_slots(&self, frames: u64) {
+        let Some(audio) = self.audio_graph.as_ref() else {
+            return;
+        };
+        let mut taken = IdleSlots::default();
+        self.ledgers.changes().clone().change(|keeping| {
+            audio.keep_class_slots(frames, &keeping, &mut taken);
+            if taken.len() > 0 {
+                let _ = taken.release();
+            }
         });
     }
 
@@ -721,6 +813,7 @@ impl ResourceAllocator {
         target_readout_graphs: &PreparedTargetReadoutGraphs,
         head_graphs: Option<&PreparedDrafterGraphs>,
         vision_graphs: Option<&PreparedVisionGraphs>,
+        audio_graphs: Option<&PreparedAudioGraphs>,
         state_graphs: &PreparedStateCopyGraphs,
         ledgers: &crate::memory::ledger::DeviceLedgers,
     ) -> Result<AllocatedResources, AllocationError> {
@@ -743,7 +836,8 @@ impl ResourceAllocator {
                 && crate::planning::serial_upload_regions(family.upload_bytes())
                     == charge.upload_regions
         };
-        let arena = seismic::NativeExecutionArena::new(charges, plan.arena_bytes()).map_err(AllocationError::Tensor)?;
+        let arena = seismic::NativeExecutionArena::new(charges, plan.arena_bytes())
+            .map_err(AllocationError::Tensor)?;
         // Start all pools with `decode_copies = 1` so optional 2nd decode
         // copies never precede mandatory startup allocations (weights, KV
         // floor, expert bank); `enable_decode_copies_if_headroom` upgrades
@@ -787,15 +881,17 @@ impl ResourceAllocator {
             1,
         )?;
         let head_graph = match (head_graphs, plan.head_graph()) {
-            (Some(graphs), Some(charge)) if admitted(graphs.family(), charge) => Some(NativeGraphPool::new(
-                domain.clone(),
-                graphs.family(),
-                charge,
-                &arena,
-                charges,
-                Outputs::Host,
-                1,
-            )?),
+            (Some(graphs), Some(charge)) if admitted(graphs.family(), charge) => {
+                Some(NativeGraphPool::new(
+                    domain.clone(),
+                    graphs.family(),
+                    charge,
+                    &arena,
+                    charges,
+                    Outputs::Host,
+                    1,
+                )?)
+            }
             (None, None) => None,
             _ => {
                 return Err(AllocationError::Plan(InvariantError {
@@ -805,14 +901,26 @@ impl ResourceAllocator {
             }
         };
         let vision_graph = match (vision_graphs, plan.vision_graph()) {
-            (Some(graphs), Some(charge)) if admitted(graphs.family(), charge) => {
-                Some(VisionGraphPool::new(domain.clone(), graphs.class_families()))
-            }
+            (Some(graphs), Some(charge)) if admitted(graphs.family(), charge) => Some(
+                VisionGraphPool::new(domain.clone(), graphs.class_families()),
+            ),
             (None, None) => None,
             _ => {
                 return Err(AllocationError::Plan(InvariantError {
                     context: "resource allocator",
                     detail: "prepared vision graph differs from admitted Seismic footprint".into(),
+                }));
+            }
+        };
+        let audio_graph = match (audio_graphs, plan.audio_graph()) {
+            (Some(graphs), Some(charge)) if admitted(graphs.family(), charge) => Some(
+                VisionGraphPool::new(domain.clone(), graphs.class_families()),
+            ),
+            (None, None) => None,
+            _ => {
+                return Err(AllocationError::Plan(InvariantError {
+                    context: "resource allocator",
+                    detail: "prepared audio graph differs from admitted Seismic footprint".into(),
                 }));
             }
         };
@@ -840,6 +948,7 @@ impl ResourceAllocator {
             target_readout_chunk_graph,
             head_graph,
             vision_graph,
+            audio_graph,
             state_graph,
             ledgers: ledgers.clone(),
             releases: crate::Releases::start().map_err(AllocationError::Thread)?,

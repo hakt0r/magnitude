@@ -70,6 +70,7 @@ pub struct ModelPackagePaths {
     pub target_shards: Vec<PathBuf>,
     pub projector: Option<PathBuf>,
     pub draft: Option<PathBuf>,
+    pub audio: Option<PathBuf>,
     pub method: ModelMethod,
 }
 
@@ -84,6 +85,7 @@ impl ModelPackagePaths {
             target_shards: vec![target],
             projector,
             draft,
+            audio: None,
             method,
         }
     }
@@ -4160,7 +4162,12 @@ fn admit_target_headers(
     layout: Layout,
 ) -> Result<TargetHeadersAdmission, ModelAssessmentError> {
     let headers = match stage_timer::time_stage(|t, ns| t.header_open_ns += ns, || {
-        PackageHeaders::open_shards_from(&package.target_shards, package.projector.as_deref(), source)
+        PackageHeaders::open_shards_from_audio(
+            &package.target_shards,
+            package.projector.as_deref(),
+            package.audio.as_deref(),
+            source,
+        )
     }) {
         Ok(headers) => headers,
         Err(error) => match artifact_refusal(&error) {
@@ -4177,6 +4184,7 @@ fn admit_target_headers(
     let (mut refusals, header_bundle) = {
         let target = headers.target();
         let projector_dir = headers.projector();
+        let audio_dir = headers.audio();
         let identity = headers.identity();
         let recording = stage_timer::is_recording();
         let (((weight_refusal, uw_ns), (tokenizer, vocabulary, bundle, tv_ns, gt_ns)), interpreted) =
@@ -4197,8 +4205,14 @@ fn admit_target_headers(
                 || {
                     stage_timer::time_stage(|t, ns| t.admit_interpret_target_ns += ns, || {
                         crate::families::recognize(target).and_then(|family| {
-                            interpret_target(family, target, projector_dir, identity)
-                                .map(|interpreted| (family, interpreted))
+                            interpret_target(
+                                family,
+                                target,
+                                projector_dir,
+                                audio_dir,
+                                identity,
+                            )
+                            .map(|interpreted| (family, interpreted))
                         })
                     })
                 },
@@ -4402,12 +4416,13 @@ fn assemble_header_bundle(
 fn interpret_header_bundle(
     target: &Directory,
     projector: Option<&Directory>,
+    audio: Option<&Directory>,
     identity: PackageIdentity,
     name: &str,
 ) -> HeaderBundle {
     let interpreted = stage_timer::time_stage(|t, ns| t.admit_interpret_target_ns += ns, || {
         crate::families::recognize(target).and_then(|family| {
-            interpret_target(family, target, projector, identity)
+            interpret_target(family, target, projector, audio, identity)
                 .map(|interpreted| (family, interpreted))
         })
     });
@@ -4431,11 +4446,12 @@ fn interpret_header_bundle(
 fn interpret_header(
     target: &Directory,
     projector: Option<&Directory>,
+    audio: Option<&Directory>,
     identity: PackageIdentity,
     name: &str,
 ) -> Result<(&'static dyn ModelFamily, InterpretedTarget, TemplateInspection), Vec<UnsupportedModel>>
 {
-    match interpret_header_bundle(target, projector, identity, name) {
+    match interpret_header_bundle(target, projector, audio, identity, name) {
         HeaderBundle::Ready {
             family,
             interpreted,
@@ -4493,7 +4509,7 @@ pub fn header_refusal(target: &Directory, extent: HeaderExtent) -> Option<Unsupp
                 target: ArtifactIdentity([0; 32]),
                 projector: None,
             };
-            interpret_header(target, None, identity, "header").err()?
+            interpret_header(target, None, None, identity, "header").err()?
         }
         HeaderExtent::Leading => {
             let tokenizer = match gguf_tokenizer_vocabulary(&TokenizerPayload::from_directory(target)) {
@@ -6354,6 +6370,8 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
+            tts: None,
             draft: None,
         };
         assert_eq!(
@@ -6705,6 +6723,8 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
+            tts: None,
             draft: None,
         };
         let pkg = magnitude_executor::fixtures::tiny_manifest(&def);

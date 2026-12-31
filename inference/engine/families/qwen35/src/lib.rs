@@ -11,7 +11,7 @@ pub mod minicpm;
 pub use family::Qwen35Family;
 
 use magnitude_artifacts::{
-    Package, PackageIdentity,
+    Package, PackageIdentity, Token2WavDirectories,
     gguf::{Directory, Value},
 };
 use magnitude_family_common::{Metadata, Tensors};
@@ -76,9 +76,12 @@ pub fn recognize(directory: &Directory) -> Result<Architecture, Error> {
 }
 
 pub fn inspect_package(package: &Package) -> Result<ModelDefinition, Error> {
-    inspect_components(
+    inspect_components_with_tts(
         package.target().directory(),
         package.projector().map(|projector| projector.directory()),
+        package.audio().map(|audio| audio.directory()),
+        package.tts().map(|tts| tts.directory()),
+        package.token2wav().map(|token2wav| token2wav.directories()),
         package.identity(),
     )
 }
@@ -100,9 +103,11 @@ fn block(
             };
             Operator::Attention(Box::new(geometry.attention(&mut weight)?))
         }
-        MixerKind::Recurrent => Operator::GatedDelta(Box::new(
-            geometry.gated_delta(tensors, prefix, GateFunction::Silu)?,
-        )),
+        MixerKind::Recurrent => Operator::GatedDelta(Box::new(geometry.gated_delta(
+            tensors,
+            prefix,
+            GateFunction::Silu,
+        )?)),
     };
     let feed_forward = geometry.feed_forward(tensors, prefix, layer, intermediate)?;
     let mut weight = |name: &str, shape: &[u64]| -> Result<WeightDescriptor, Error> {
@@ -135,6 +140,29 @@ fn block(
 pub fn inspect_components(
     directory: &Directory,
     projector: Option<&Directory>,
+    identity: PackageIdentity,
+) -> Result<ModelDefinition, Error> {
+    inspect_components_with(directory, projector, None, identity)
+}
+
+/// Inspect a target with optional vision and audio components.
+pub fn inspect_components_with(
+    directory: &Directory,
+    projector: Option<&Directory>,
+    audio: Option<&Directory>,
+    identity: PackageIdentity,
+) -> Result<ModelDefinition, Error> {
+    inspect_components_with_tts(directory, projector, audio, None, None, identity)
+}
+
+/// Inspect a target with optional vision, audio encoder, TTS decoder and
+/// token2wav synthesis components.
+pub fn inspect_components_with_tts(
+    directory: &Directory,
+    projector: Option<&Directory>,
+    audio: Option<&Directory>,
+    tts: Option<&Directory>,
+    token2wav: Option<Token2WavDirectories<'_>>,
     identity: PackageIdentity,
 ) -> Result<ModelDefinition, Error> {
     let architecture = recognize(directory)?;
@@ -222,7 +250,10 @@ pub fn inspect_components(
             }
             match magnitude_family_common::projector_type(
                 projector,
-                &[("minicpmv4_7", Reader::MiniCpm), ("qwen3vl_merger", Reader::Qwen)],
+                &[
+                    ("minicpmv4_7", Reader::MiniCpm),
+                    ("qwen3vl_merger", Reader::Qwen),
+                ],
                 hidden,
             )? {
                 Reader::MiniCpm => minicpm::describe_projector(projector, hidden),
@@ -230,6 +261,25 @@ pub fn inspect_components(
             }
         })
         .transpose()?;
+    let audio = audio
+        .map(|audio| minicpm::audio::describe_audio(audio))
+        .transpose()?;
+    let token2wav = token2wav
+        .map(minicpm::token2wav::describe_token2wav)
+        .transpose()?;
+    if token2wav.is_some() && tts.is_none() {
+        return Err(invalid(
+            "a token2wav component requires a TTS decoder component",
+        ));
+    }
+    let tts = match tts {
+        Some(tts) => {
+            let mut description = minicpm::tts::describe_tts(tts)?;
+            description.token2wav = token2wav;
+            Some(description)
+        }
+        None => None,
+    };
     let definition = ModelDefinition {
         family: FamilyId(family_id.into()),
         artifact_identity: identity,
@@ -257,6 +307,8 @@ pub fn inspect_components(
         },
         head,
         vision,
+        audio,
+        tts,
         draft: None,
     };
     definition

@@ -1,0 +1,13 @@
+[package]
+name = "magnitude-duplex"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+magnitude-generation = { path = "../generation" }
+jsonschema = { version = "=0.58.2", default-features = false }
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[lints]
+workspace = true

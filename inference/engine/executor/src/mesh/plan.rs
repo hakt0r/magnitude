@@ -2251,6 +2251,8 @@ mod tests {
                 input_basis: None,
             },
             head: None,
+            audio: None,
+            tts: None,
             draft: None,
             vision: None,
         };
@@ -2401,6 +2403,8 @@ mod tests {
                     input_basis: None,
                 },
                 head: None,
+                audio: None,
+                tts: None,
                 draft: None,
                 vision: None,
             };
@@ -3220,6 +3224,8 @@ mod tests {
                 input_basis: None,
             },
             head: None,
+            audio: None,
+            tts: None,
             draft: None,
             vision: None,
         };
@@ -3429,6 +3435,8 @@ mod tests {
                 input_basis: None,
             },
             head: None,
+            audio: None,
+            tts: None,
             draft: None,
             vision: None,
         };

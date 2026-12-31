@@ -1,0 +1,37 @@
+{
+  "description": "token2wav oracle with prompt_cache.gguf; single final chunk",
+  "duration_s": 0.52,
+  "f0_rms": 163.46444702148438,
+  "f0_shape": [
+    1,
+    26
+  ],
+  "flow_noise_seed": 0,
+  "hift_seed": 123,
+  "max_abs": 0.2475176602602005,
+  "mel_shape": [
+    1,
+    80,
+    26
+  ],
+  "n_timesteps": 5,
+  "rms": 0.03391610119434891,
+  "sample_rate": 24000,
+  "samples": 12480,
+  "sha256_float32_le": "68f7306773bfde1aa4bbfae6cb3866c988d60bdd4b7e934a69b953338bf03e4f",
+  "tokens": [
+    4218,
+    4218,
+    4218,
+    100,
+    200,
+    300,
+    400,
+    500,
+    600,
+    700,
+    800,
+    900,
+    1000
+  ]
+}

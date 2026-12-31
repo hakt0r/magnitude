@@ -997,6 +997,15 @@ impl DeviceLedgers {
         })
     }
 
+    /// Charges for an optional component opened after the load (the TTS
+    /// decoder and token2wav synthesis graphs): a committed
+    /// [`CommittedKind::Component`] entry per store that grows as the
+    /// component allocates, for as long as the returned charges and the
+    /// allocations charged to them live.
+    pub fn component_charges(&self, device: &seismic::Device) -> seismic::Charges {
+        self.growing_charges(device, CommittedKind::Component)
+    }
+
     /// Mint temporary non-yielding [`seismic::Charges`] for bounded transient
     /// allocations (such as idle-boundary rehome wave-copy scratch or
     /// `<= 16 MiB` disk import upload buffers) whose backing tensors drop

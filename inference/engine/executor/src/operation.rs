@@ -1,5 +1,5 @@
 use crate::batching::Demand;
-use crate::{ConditioningRef, FeatureRef, ImageRef, LogitsRef};
+use crate::{AudioRef, ConditioningRef, FeatureRef, ImageRef, LogitsRef};
 pub use magnitude_artifacts::TokenId;
 use std::{fmt, sync::Arc};
 
@@ -47,7 +47,10 @@ impl RequestId {
     pub fn admitted() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        assert!(id != u64::MAX, "invariant violated: request identities exhausted");
+        assert!(
+            id != u64::MAX,
+            "invariant violated: request identities exhausted"
+        );
         Self(id)
     }
 }
@@ -543,10 +546,22 @@ impl AheadVerdict {
             .chain(rows.guesses().iter().map(|guess| guess.token))
             .collect();
         let acceptable = rows.acceptable().len();
-        assert!(acceptable < samples.len(), "{acceptable} acceptable rows checked against {} selections", samples.len());
+        assert!(
+            acceptable < samples.len(),
+            "{acceptable} acceptable rows checked against {} selections",
+            samples.len()
+        );
         // Each selection is a truth while the guesses before it stood.
-        let confirmed = 1 + guesses[..acceptable].iter().zip(samples).take_while(|(guess, truth)| guess == truth).count();
-        Self { guesses, acceptable, truths: samples[..confirmed].to_vec() }
+        let confirmed = 1 + guesses[..acceptable]
+            .iter()
+            .zip(samples)
+            .take_while(|(guess, truth)| guess == truth)
+            .count();
+        Self {
+            guesses,
+            acceptable,
+            truths: samples[..confirmed].to_vec(),
+        }
     }
 
     /// Each guess the round itself checked and the selection it was
@@ -554,8 +569,15 @@ impl AheadVerdict {
     /// that fell, then its first front row's.
     pub fn checked(&self) -> Vec<(TokenId, TokenId)> {
         let checked = self.acceptable.min(self.truths.len());
-        let front = usize::from(self.guesses.len() > self.acceptable && self.truths.len() > self.acceptable);
-        self.guesses.iter().copied().zip(self.truths.iter().copied()).take(checked + front).collect()
+        let front = usize::from(
+            self.guesses.len() > self.acceptable && self.truths.len() > self.acceptable,
+        );
+        self.guesses
+            .iter()
+            .copied()
+            .zip(self.truths.iter().copied())
+            .take(checked + front)
+            .collect()
     }
 
     /// The leading guesses that were acceptable rows; the rest were front
@@ -577,7 +599,10 @@ impl AheadVerdict {
 
     /// The leading guesses that the round's own selections confirmed.
     pub fn stood(&self) -> usize {
-        self.checked().iter().take_while(|(guess, truth)| guess == truth).count()
+        self.checked()
+            .iter()
+            .take_while(|(guess, truth)| guess == truth)
+            .count()
     }
 
     /// Whether the pass guessed nothing.
@@ -592,10 +617,7 @@ impl AheadVerdict {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeadFeatures {
     Host(FeatureRows),
-    Device {
-        features: FeatureRef,
-        rows: usize,
-    },
+    Device { features: FeatureRef, rows: usize },
 }
 
 impl HeadFeatures {
@@ -676,6 +698,10 @@ pub enum Operation {
     Encode {
         request: RequestId,
         image: ImageRef,
+    },
+    EncodeAudio {
+        request: RequestId,
+        audio: AudioRef,
     },
 }
 
@@ -783,7 +809,8 @@ impl Operation {
         match self {
             Self::Forward { request, .. }
             | Self::Head { request, .. }
-            | Self::Encode { request, .. } => *request,
+            | Self::Encode { request, .. }
+            | Self::EncodeAudio { request, .. } => *request,
         }
     }
 
@@ -791,7 +818,7 @@ impl Operation {
         match self {
             Self::Forward { .. } => ExecutableKind::Target,
             Self::Head { .. } => ExecutableKind::Head,
-            Self::Encode { .. } => ExecutableKind::Encoder,
+            Self::Encode { .. } | Self::EncodeAudio { .. } => ExecutableKind::Encoder,
         }
     }
 
@@ -800,7 +827,7 @@ impl Operation {
             Self::Forward { demand, .. } => *demand,
             Self::Head { proposals, .. } if proposals.is_empty() => Demand::NONE,
             Self::Head { .. } => Demand::SELECT,
-            Self::Encode { .. } => Demand::NONE,
+            Self::Encode { .. } | Self::EncodeAudio { .. } => Demand::NONE,
         }
     }
 
@@ -822,6 +849,7 @@ impl Operation {
                 ..
             } => tokens.len(),
             Self::Encode { image, .. } => image.patches(),
+            Self::EncodeAudio { audio, .. } => audio.encoder_rows(),
         }
     }
 
@@ -831,7 +859,7 @@ impl Operation {
         match self {
             Self::Forward { committed, .. } => *committed,
             Self::Head { tokens, .. } => tokens.len(),
-            Self::Encode { .. } => self.row_count(),
+            Self::Encode { .. } | Self::EncodeAudio { .. } => self.row_count(),
         }
     }
 
@@ -840,7 +868,7 @@ impl Operation {
     pub fn selected_rows(&self) -> usize {
         match self {
             Self::Forward { select, front, .. } => select.len() + front.len(),
-            Self::Head { .. } | Self::Encode { .. } => 0,
+            Self::Head { .. } | Self::Encode { .. } | Self::EncodeAudio { .. } => 0,
         }
     }
 
@@ -849,7 +877,7 @@ impl Operation {
     pub fn chain(&self) -> Option<ChainEntry> {
         match self {
             Self::Forward { chain, .. } => *chain,
-            Self::Head { .. } | Self::Encode { .. } => None,
+            Self::Head { .. } | Self::Encode { .. } | Self::EncodeAudio { .. } => None,
         }
     }
 
@@ -869,7 +897,7 @@ impl Operation {
     pub fn front(&self) -> &[FrontRow] {
         match self {
             Self::Forward { front, .. } => front,
-            Self::Head { .. } | Self::Encode { .. } => &[],
+            Self::Head { .. } | Self::Encode { .. } | Self::EncodeAudio { .. } => &[],
         }
     }
 
@@ -878,7 +906,7 @@ impl Operation {
     pub fn front_rows(&self) -> usize {
         match self {
             Self::Forward { front, .. } => front.len(),
-            Self::Head { .. } | Self::Encode { .. } => 0,
+            Self::Head { .. } | Self::Encode { .. } | Self::EncodeAudio { .. } => 0,
         }
     }
 
@@ -901,7 +929,7 @@ impl Operation {
                 proposals,
                 ..
             } => Some(DraftShape::Block(proposals.len())),
-            Self::Forward { .. } | Self::Encode { .. } => None,
+            Self::Forward { .. } | Self::Encode { .. } | Self::EncodeAudio { .. } => None,
         }
     }
 
@@ -1261,5 +1289,7 @@ pub enum Outcome {
     /// accepted state (a chunk of a chain, the state the chain's reconciled
     /// chunks reached), from which its round is re-run. Reconciling it is an
     /// invariant violation.
-    Interrupted { reason: String },
+    Interrupted {
+        reason: String,
+    },
 }

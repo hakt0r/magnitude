@@ -771,6 +771,7 @@ fn load(
     };
     let modalities = InputModalities {
         image: chat.modalities.image && execution_ready.supports_vision,
+        audio: chat.modalities.audio,
     };
     let ready = ReadyInfo {
         package: manifest_identity,

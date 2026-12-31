@@ -61,6 +61,9 @@ pub fn host(artifacts: &ArtifactsFile) -> Result<HostArtifacts, String> {
         target_shards: artifacts.artifacts.target_shards(),
         projector: ProjectorSelection::Disabled,
         draft: None,
+        audio: None,
+        tts: None,
+        token2wav_dir: None,
     })
     .map_err(|error| error.to_string())
 }

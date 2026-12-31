@@ -583,7 +583,14 @@ fn qwen3_6_with_its_draft_is_placed_on_an_m4_pro_and_an_rtx3090() {
         identity,
         target: component(target, &target_directory, identity.target),
         projector: None,
-        draft: Some(component(&draft.to_string(), &draft_directory, ArtifactIdentity([9; 32]))),
+        draft: Some(component(
+            &draft.to_string(),
+            &draft_directory,
+            ArtifactIdentity([9; 32]),
+        )),
+        audio: None,
+        tts: None,
+        token2wav: None,
     };
     let method = PlannedMethod::DFlash { proposals, widths: crate::DraftWidths::Adaptive };
     for (machine, topology, backend) in [("m4_pro", recorded::m4_pro(), BackendName::Metal), ("rtx3090", recorded::rtx3090(), BackendName::Cuda)] {

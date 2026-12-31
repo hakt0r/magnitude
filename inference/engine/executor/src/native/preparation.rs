@@ -108,6 +108,7 @@ pub(super) struct NativePreparationCache {
         HashMap<ProjectSegmentsKey, RangedKernels<magnitude_kernels::project_segments::Entry>>,
     pub(super) drafter: Option<PreparedDrafter>,
     pub(super) vision: Option<VisionKernels>,
+    pub(super) audio: Option<AudioKernels>,
     pub(super) tuned: Vec<TunedEntry>,
     /// Units prepared at their canonical defaults for want of a stored
     /// tuning record.
@@ -259,6 +260,7 @@ impl NativePreparationCache {
             block_attn_res_segments,
             drafter,
             vision,
+            audio,
             tuned,
             unprepared,
             readout_choices,
@@ -283,6 +285,7 @@ impl NativePreparationCache {
                 block_attn_res_segments,
                 drafter,
                 vision,
+                audio,
                 readout_choices,
                 ..
             } = preparation;
@@ -296,6 +299,7 @@ impl NativePreparationCache {
                 block_attn_res_segments,
                 drafter,
                 vision,
+                audio,
                 (*tuner).conclude(),
                 unprepared,
                 readout_choices,
@@ -325,6 +329,7 @@ impl NativePreparationCache {
             block_attn_res_segments,
             drafter,
             vision,
+            audio,
             tuned,
             unprepared,
         })
@@ -721,6 +726,7 @@ impl Walks<'_> {
                 DrafterProgramPlan::Draft(_) => PreparedDrafter::Draft(Box::default()),
             }),
             vision: self.plan.vision().map(|_| VisionKernels::default()),
+            audio: self.plan.audio().map(|_| AudioKernels::default()),
             search: None,
             served_rows: EVERY_ROW,
         }
@@ -882,6 +888,7 @@ struct Preparation<'a> {
     resident_ups: HashMap<GeneralRoutedBinding, RoutedUpTuning>,
     drafter: Option<PreparedDrafter>,
     vision: Option<VisionKernels>,
+    audio: Option<AudioKernels>,
     /// The search whose units the walk prepares; none for a walk of every
     /// entry (a load's, a demand walk or a listing).
     search: Option<Search>,
@@ -1070,6 +1077,7 @@ impl<'a> Preparation<'a> {
             None => {}
         }
         self.vision(plan)?;
+        self.audio(plan)?;
         Ok(glue)
     }
 
@@ -6793,6 +6801,94 @@ impl<'a> Preparation<'a> {
             Some(PreparedDrafter::Draft(draft)) => draft,
             _ => panic!("a draft plan creates the draft group"),
         }
+    }
+
+    /// The audio group's kernels, which an audio plan creates.
+    fn audio_kernels(&mut self) -> Result<&mut AudioKernels, CatalogFailure> {
+        self.audio
+            .as_mut()
+            .ok_or_else(|| CatalogFailure::Preparation {
+                entry: "audio",
+                bindings: String::new(),
+                outcome: "the audio plan has no audio kernel group".into(),
+            })
+    }
+
+    fn audio(&mut self, plan: &ProgramPlan) -> Result<(), CatalogFailure> {
+        let Some(audio_plan) = plan.audio() else {
+            return Ok(());
+        };
+        for kernel in audio_plan.kernels() {
+            let label = format!("{kernel:?}");
+            let statics = kernel.statics.as_slice();
+            macro_rules! element {
+                ($module:ident, $name:literal) => {
+                    super::audio::element(<$module::Entry as seismic::Entry>::NAME, kernel, $name)?
+                };
+            }
+            macro_rules! prepare {
+                ($module:ident, $map:ident, $elements:expr) => {{
+                    let elements = $elements;
+                    if let Some(native) =
+                        fixed!(self.spec, $module, label, elements, statics & statics)
+                    {
+                        self.audio_kernels()?.$map.insert(kernel.clone(), native);
+                    }
+                }};
+            }
+            match kernel.entry {
+                AudioEntry::ConvStem => prepare!(
+                    audio_conv1d,
+                    conv_stem,
+                    audio_conv1d::Elements {
+                        W: element!(audio_conv1d, "W"),
+                        B: element!(audio_conv1d, "B"),
+                    }
+                ),
+                AudioEntry::Norm => prepare!(
+                    vision_norm,
+                    norm,
+                    vision_norm::Elements {
+                        NWE: element!(vision_norm, "NWE"),
+                        NBE: element!(vision_norm, "NBE"),
+                        Y: element!(vision_norm, "Y"),
+                    }
+                ),
+                AudioEntry::Linear => prepare!(
+                    audio_linear,
+                    linear,
+                    audio_linear::Elements {
+                        A: element!(audio_linear, "A"),
+                        B: element!(audio_linear, "B"),
+                        Y: element!(audio_linear, "Y"),
+                        W: element!(audio_linear, "W"),
+                    }
+                ),
+                AudioEntry::Attention => prepare!(
+                    vision_attention,
+                    attention,
+                    vision_attention::Elements {
+                        A: element!(vision_attention, "A"),
+                    }
+                ),
+                AudioEntry::Pool => prepare!(
+                    vision_pool,
+                    pool,
+                    vision_pool::Elements {
+                        SB: element!(vision_pool, "SB"),
+                        SS: element!(vision_pool, "SS"),
+                    }
+                ),
+                AudioEntry::Position => prepare!(
+                    audio_position,
+                    position,
+                    audio_position::Elements {
+                        PE: element!(audio_position, "PE"),
+                    }
+                ),
+            }
+        }
+        Ok(())
     }
 
     /// The vision group's kernels, which a vision plan creates.

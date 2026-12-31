@@ -7,10 +7,11 @@
 //! window alone.
 
 use crate::operators::gated_delta::graph::{RecurrentControlPorts, bank_ports, slab_banks};
+use crate::operators::output::{
+    CheckedTailEntries, PostNorm, PostNormShape, TailEntries, gated_post_norm, post_norm,
+};
 use crate::operators::{Join, RecurrentBank, split_bank};
 use crate::programs::graph::facts::Numbers;
-use seismic::Argument;
-use crate::operators::output::{CheckedTailEntries, PostNorm, PostNormShape, TailEntries, gated_post_norm, post_norm};
 use crate::programs::graph::{
     GraphError,
     draft::{ControlSource, GraphDraft},
@@ -19,11 +20,10 @@ use crate::programs::native_constants::GraphConstant;
 use crate::programs::native_target_graph::{
     PlannedWeights, WeightPort, packed_weight, scaled_weight, weight,
 };
-use crate::{
-    ShortConvBinding, ShortConvShape, StateResourcePlan, native::ShortConvKernels,
-};
+use crate::{ShortConvBinding, ShortConvShape, StateResourcePlan, native::ShortConvKernels};
 use magnitude_family_contracts::{ShortConv, WeightKind, WeightScope};
 use magnitude_kernels::{attention_output, short_conv_project, short_conv_rows};
+use seismic::Argument;
 use seismic::{Dim, Element, NativeGraph, NativePort, WorkflowTensor};
 
 /// A short-convolution block's entries; each projection's by row range.
@@ -254,7 +254,8 @@ pub(crate) fn short_conv<'a, G: GraphDraft + 'a>(
     let mixed = match (kernels.output, &topology.post_norm) {
         (TailEntries::Residual(entry), None) => {
             // One output head of every channel.
-            let gated = gated.reshape(&[block.rows.clone(), Dim::from(1u64), shape.channels.clone()]);
+            let gated =
+                gated.reshape(&[block.rows.clone(), Dim::from(1u64), shape.channels.clone()]);
             let inject = join.inject(graph, &block.rows, constants)?;
             let no_rht = GraphConstant::empty_of(graph, Element::i32(), &[0, 0], constants)?;
             graph
@@ -331,7 +332,11 @@ pub(crate) fn short_conv<'a, G: GraphDraft + 'a>(
             constants.push(out_rows);
             mixed
         }
-        _ => return Err("a short convolution's output entries disagree with its post-norm tail".into()),
+        _ => {
+            return Err(
+                "a short convolution's output entries disagree with its post-norm tail".into(),
+            );
+        }
     };
     Ok((mixed, window, controls))
 }
@@ -352,11 +357,11 @@ mod tests {
         ActivationDType, ActivationFunction, Attention, AttentionGate, Block, Decoder, DenseFfn,
         EmbeddingScale, EntryForm, ExitForm, ExitNorm, ExpertSelection, FamilyId, FeedForwardUp,
         HeadNorm, HistoryRows, HistorySource, ImportTransform, InputNorm, InputSemantics,
-        MediaRowAttention, ModelDefinition, Operator, OutputForm, OutputProjection,
-        OutputRotary, ProjectedRows, QueryKeys, QueryProjection, ResidualForm, RmsNorm, Rotary,
-        RotaryLayout, RotaryPair, RouteNormalization, RoutedFfn, Router, RouterInput,
-        RowProducer, RowRange, RowRounding, TokenDomain,
-        ScoreFunction, ShortConv, Sublayer, ValueNorm, ValueSource, WeightDescriptor,
+        MediaRowAttention, ModelDefinition, Operator, OutputForm, OutputProjection, OutputRotary,
+        ProjectedRows, QueryKeys, QueryProjection, ResidualForm, RmsNorm, Rotary, RotaryLayout,
+        RotaryPair, RouteNormalization, RoutedFfn, Router, RouterInput, RowProducer, RowRange,
+        RowRounding, ScoreFunction, ShortConv, Sublayer, TokenDomain, ValueNorm, ValueSource,
+        WeightDescriptor,
     };
     use magnitude_state::KvCodec;
     use seismic::BackendName;
@@ -584,6 +589,8 @@ mod tests {
             },
             head: None,
             vision: None,
+            audio: None,
+            tts: None,
             draft: None,
         };
         let manifest = PackageManifest {
@@ -598,6 +605,9 @@ mod tests {
             },
             projector: None,
             draft: None,
+            audio: None,
+            tts: None,
+            token2wav: None,
         };
         (definition, manifest)
     }

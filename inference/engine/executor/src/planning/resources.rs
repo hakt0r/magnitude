@@ -1,6 +1,6 @@
 use super::{assessment, weight_bytes_by_component, ModelLoadPlan, PlannedMethod};
 use crate::{
-    PreparedDrafterGraphs, PreparedStateCopyGraphs, PreparedTargetGraphs,
+    PreparedAudioGraphs, PreparedDrafterGraphs, PreparedStateCopyGraphs, PreparedTargetGraphs,
     PreparedTargetReadoutGraphs, PreparedVisionGraphs,
 };
 use magnitude_family_contracts::ModelDefinition;
@@ -581,6 +581,7 @@ pub struct ResourceBytes {
     pub target_weights: u64,
     pub head_weights: u64,
     pub vision_weights: u64,
+    pub audio_weights: u64,
     pub history: u64,
     pub recurrent_banks: u64,
     /// Fixed native argument/result buffers owned by every attested entry.
@@ -1498,6 +1499,7 @@ impl ResourceBytes {
             self.target_weights,
             self.head_weights,
             self.vision_weights,
+            self.audio_weights,
             self.history,
             self.recurrent_banks,
             self.prepared_programs,
@@ -1530,6 +1532,7 @@ pub struct ResourcePlan {
     target_readout_chunk_graph: NativeGraphCharge,
     head_graph: Option<NativeGraphCharge>,
     vision_graph: Option<NativeGraphCharge>,
+    audio_graph: Option<NativeGraphCharge>,
     state_graph: NativeGraphCharge,
 }
 
@@ -1572,6 +1575,7 @@ impl ResourcePlan {
             Some(&self.target_readout_chunk_graph),
             self.head_graph.as_ref(),
             self.vision_graph.as_ref(),
+            self.audio_graph.as_ref(),
             Some(&self.state_graph),
         ]
         .into_iter()
@@ -1591,6 +1595,9 @@ impl ResourcePlan {
         let mut largest = self.arena_bytes().max(self.target_prefill_arena_bytes);
         if let Some(vision) = &self.vision_graph {
             largest = largest.max(vision.workspace_bytes);
+        }
+        if let Some(audio) = &self.audio_graph {
+            largest = largest.max(audio.workspace_bytes);
         }
         for charge in self.graph_charges() {
             largest = largest.max(charge.largest_slot_allocation());
@@ -1762,6 +1769,10 @@ impl ResourcePlan {
     pub fn vision_graph(&self) -> Option<&NativeGraphCharge> {
         self.vision_graph.as_ref()
     }
+
+    pub fn audio_graph(&self) -> Option<&NativeGraphCharge> {
+        self.audio_graph.as_ref()
+    }
     pub fn state_graph(&self) -> &NativeGraphCharge {
         &self.state_graph
     }
@@ -1790,6 +1801,7 @@ impl ResourcePlan {
                 target_weights: 1,
                 head_weights: 0,
                 vision_weights,
+                audio_weights: 0,
                 history: state.history_bytes,
                 recurrent_banks: state.recurrent_banks_bytes,
                 prepared_programs: 0,
@@ -1801,6 +1813,7 @@ impl ResourcePlan {
             target_readout_chunk_graph: empty_graph.clone(),
             head_graph: None,
             vision_graph: None,
+            audio_graph: None,
             state_graph: empty_graph,
         }
     }
@@ -2640,6 +2653,7 @@ impl ResourcePlanner {
         target_readout_graphs: &PreparedTargetReadoutGraphs,
         head_graphs: Option<&PreparedDrafterGraphs>,
         vision_graphs: Option<&PreparedVisionGraphs>,
+        audio_graphs: Option<&PreparedAudioGraphs>,
         state_graphs: &PreparedStateCopyGraphs,
     ) -> Result<ResourcePlan, String> {
         let load = &state.load;
@@ -2675,6 +2689,14 @@ impl ResourcePlanner {
                 )
             })
             .transpose()?;
+        let audio_graph = audio_graphs
+            .map(|graphs| {
+                NativeGraphCharge::from_footprint(
+                    FamilyFootprint::serial(graphs.family()),
+                    slots.vision,
+                )
+            })
+            .transpose()?;
         let state_graph = NativeGraphCharge::from_footprint(
             FamilyFootprint::serial(state_graphs.family()),
             slots.state,
@@ -2685,17 +2707,20 @@ impl ResourcePlanner {
             Some(&target_readout_chunk_graph),
             head_graph.as_ref(),
             vision_graph.as_ref(),
+            audio_graph.as_ref(),
             Some(&state_graph),
         ]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
         let scratch = graph_scratch_bytes(&charges)?;
-        let [target_weights, head_weights, vision_weights] = weight_bytes_by_component(load)?;
+        let [target_weights, head_weights, vision_weights, audio_weights] =
+            weight_bytes_by_component(load)?;
         let bytes = ResourceBytes {
             target_weights,
             head_weights,
             vision_weights,
+            audio_weights,
             history: state.history_bytes,
             recurrent_banks: state.recurrent_banks_bytes,
             prepared_programs: crate::AttestedPrograms::DEVICE_BYTES,
@@ -2764,6 +2789,7 @@ impl ResourcePlanner {
             target_readout_chunk_graph,
             head_graph,
             vision_graph,
+            audio_graph,
             state_graph,
         }
         .validate()
@@ -2772,7 +2798,7 @@ impl ResourcePlanner {
     /// Minimal [`ResourcePlan`] for a single rank of a sharded multi-GPU load
     /// whose per-sublayer graphs are managed directly by `ShardedMeshExecutor`.
     pub fn plan_sharded(state: StateResourcePlan) -> Result<ResourcePlan, String> {
-        let [target_weights, head_weights, vision_weights] =
+        let [target_weights, head_weights, vision_weights, audio_weights] =
             weight_bytes_by_component(&state.load)?;
         let empty = NativeGraphCharge {
             workspace_bytes: 0,
@@ -2789,6 +2815,7 @@ impl ResourcePlanner {
             target_weights,
             head_weights,
             vision_weights,
+            audio_weights,
             history: state.history_bytes,
             recurrent_banks: state.recurrent_banks_bytes,
             prepared_programs: crate::AttestedPrograms::DEVICE_BYTES,
@@ -2808,6 +2835,7 @@ impl ResourcePlanner {
             target_readout_chunk_graph: empty.clone(),
             head_graph: None,
             vision_graph: None,
+            audio_graph: None,
             state_graph: empty,
         })
     }
@@ -3624,6 +3652,7 @@ mod slab_plan_tests {
                 target_weights: 0,
                 head_weights: 0,
                 vision_weights: 0,
+                audio_weights: 0,
                 history: 0,
                 recurrent_banks: 0,
                 prepared_programs: 0,
@@ -3635,6 +3664,7 @@ mod slab_plan_tests {
             target_readout_chunk_graph: empty_graph.clone(),
             head_graph: None,
             vision_graph: None,
+            audio_graph: None,
             state_graph: empty_graph,
         };
         // Metal / CPU (`GraphCost::None`) reserve 0 bytes.
@@ -4039,6 +4069,7 @@ mod slab_plan_tests {
                     target_weights: 0,
                     head_weights: 0,
                     vision_weights: 0,
+                    audio_weights: 0,
                     history: 0,
                     recurrent_banks: 0,
                     prepared_programs: 0,
@@ -4050,6 +4081,7 @@ mod slab_plan_tests {
                 target_readout_chunk_graph: empty.clone(),
                 head_graph: None,
                 vision_graph: None,
+                audio_graph: None,
                 state_graph: empty,
             };
             assert_eq!(

@@ -114,6 +114,8 @@ pub enum CacheKind {
     Drafter,
     /// An idle vision encoder.
     Vision,
+    /// An idle audio encoder.
+    Audio,
 }
 
 /// What a cache entry is worth per byte: the seconds of serving it saves
@@ -134,7 +136,10 @@ impl Value {
     /// # Panics
     /// Where `seconds` is negative or not finite.
     pub fn per_byte(seconds: f64, bytes: NonZeroU64) -> Self {
-        assert!(seconds.is_finite() && seconds >= 0.0, "invariant violated: a cache holding saves {seconds} seconds");
+        assert!(
+            seconds.is_finite() && seconds >= 0.0,
+            "invariant violated: a cache holding saves {seconds} seconds"
+        );
         Self(seconds / bytes.get() as f64)
     }
 
@@ -228,8 +233,12 @@ impl Holding {
     /// The pool whose granules the holding lies in when owned by mesh `rank`.
     pub(super) fn pool_class_for_rank(self, rank: u32) -> Option<PoolClass> {
         match self {
-            Self::Committed(CommittedKind::Request(_) | CommittedKind::RequestSlot) => Some(PoolClass::HistoryState),
-            Self::Committed(CommittedKind::BankFloor | CommittedKind::Landing) => Some(PoolClass::Records(rank)),
+            Self::Committed(CommittedKind::Request(_) | CommittedKind::RequestSlot) => {
+                Some(PoolClass::HistoryState)
+            }
+            Self::Committed(CommittedKind::BankFloor | CommittedKind::Landing) => {
+                Some(PoolClass::Records(rank))
+            }
             Self::Committed(CommittedKind::Backing(class)) => Some(class),
             Self::Committed(_) => None,
             Self::Cache(CacheKind::Spare | CacheKind::Prefix) => Some(PoolClass::HistoryState),
@@ -295,7 +304,11 @@ pub enum Need {
     /// ([`RequestRows`]).
     Request { sequence: RequestId, rows: u64 },
     /// A streamed tier's landing rows, at load, of `slot_bytes` each.
-    LandingRows { tier: BankTier, rows: u64, slot_bytes: u64 },
+    LandingRows {
+        tier: BankTier,
+        rows: u64,
+        slot_bytes: u64,
+    },
     /// A bank holding's floor, at load: the bank plan's charge at it, which
     /// plan and assessment size the bank by too.
     BankFloor { bytes: u64 },
@@ -377,7 +390,11 @@ impl StoreShape {
             0
         };
         Self {
-            domains: state.history.iter().map(|domain| domain.layout.clone()).collect(),
+            domains: state
+                .history
+                .iter()
+                .map(|domain| domain.layout.clone())
+                .collect(),
             context: state.context_rows,
             max_advance: state.max_advance,
             granule: state.granule,
@@ -391,8 +408,14 @@ impl StoreShape {
     /// A test's store of `domains` backed a page a granule, so its slabs
     /// are its pages.
     #[cfg(test)]
-    pub(crate) fn paged(domains: Vec<magnitude_state::HistoryDomainLayout>, context: usize, max_advance: usize) -> Self {
-        let pages = domains[0].pages(&domains, context, max_advance).expect("the pages");
+    pub(crate) fn paged(
+        domains: Vec<magnitude_state::HistoryDomainLayout>,
+        context: usize,
+        max_advance: usize,
+    ) -> Self {
+        let pages = domains[0]
+            .pages(&domains, context, max_advance)
+            .expect("the pages");
         let granule = (pages.page_rows as u64) * domains[0].row_bytes().expect("a row's bytes");
         Self {
             domains,
@@ -408,8 +431,19 @@ impl StoreShape {
 
     /// The history slabs `sequences` histories of `depth` rows take in this
     /// store ([`magnitude_state::state_bytes`]), excluding recurrent banks.
-    pub fn history_state_bytes(&self, sequences: u64, depth: u64) -> Result<u64, magnitude_state::Error> {
-        magnitude_state::state_bytes(&self.domains, self.context, self.max_advance, self.granule, sequences, depth)
+    pub fn history_state_bytes(
+        &self,
+        sequences: u64,
+        depth: u64,
+    ) -> Result<u64, magnitude_state::Error> {
+        magnitude_state::state_bytes(
+            &self.domains,
+            self.context,
+            self.max_advance,
+            self.granule,
+            sequences,
+            depth,
+        )
     }
 
     /// The recurrent bank slabs `sequences` live sequences at `depth` rows
@@ -437,7 +471,9 @@ impl StoreShape {
     pub fn state_bytes(&self, sequences: u64, depth: u64) -> Result<u64, magnitude_state::Error> {
         let history = self.history_state_bytes(sequences, depth)?;
         let recurrent = self.recurrent_state_bytes(sequences, depth);
-        Ok(history.checked_add(recurrent).expect("a store's state bytes fit u64"))
+        Ok(history
+            .checked_add(recurrent)
+            .expect("a store's state bytes fit u64"))
     }
 }
 
@@ -445,7 +481,10 @@ impl LoadShape {
     /// The shape of the load `plan` places ([`Self::of_states`]). The one
     /// way a load's shape is built.
     pub fn of(plan: &crate::planning::ExecutionPlan) -> Self {
-        Self::of_states(plan.resources().target_state(), plan.resources().head_state())
+        Self::of_states(
+            plan.resources().target_state(),
+            plan.resources().head_state(),
+        )
     }
 
     /// The history domains and recurrent bank shape of every state store a load
@@ -454,7 +493,12 @@ impl LoadShape {
     /// state claim holds both; state no claim holds is memory the ledger
     /// cannot see.
     pub fn of_states(target: &crate::StateStorePlan, head: Option<&crate::StateStorePlan>) -> Self {
-        Self { stores: std::iter::once(target).chain(head).map(StoreShape::of).collect() }
+        Self {
+            stores: std::iter::once(target)
+                .chain(head)
+                .map(StoreShape::of)
+                .collect(),
+        }
     }
 
     /// The history slabs one sequence of `rows` rows occupies across the load's
@@ -476,7 +520,9 @@ impl LoadShape {
     pub fn recurrent_state_bytes(&self, rows: u64) -> u64 {
         self.stores
             .iter()
-            .try_fold(0u64, |total, store| total.checked_add(store.recurrent_state_bytes(1, rows)))
+            .try_fold(0u64, |total, store| {
+                total.checked_add(store.recurrent_state_bytes(1, rows))
+            })
             .expect("a load's recurrent state bytes fit u64")
     }
 
@@ -486,7 +532,9 @@ impl LoadShape {
         self.stores
             .iter()
             .filter(|store| store.separate_recurrent_pool)
-            .try_fold(0u64, |total, store| total.checked_add(store.recurrent_state_bytes(1, rows)))
+            .try_fold(0u64, |total, store| {
+                total.checked_add(store.recurrent_state_bytes(1, rows))
+            })
             .expect("a load's separate recurrent state bytes fit u64")
     }
 
@@ -496,14 +544,18 @@ impl LoadShape {
         self.stores
             .iter()
             .filter(|store| store.separate_recurrent_pool)
-            .try_fold(0u64, |total, store| total.checked_add(store.startup_recurrent_slot_bytes))
+            .try_fold(0u64, |total, store| {
+                total.checked_add(store.startup_recurrent_slot_bytes)
+            })
             .expect("a load's startup recurrent slot bytes fit u64")
     }
 
     /// Whether any state store of this load opens a dedicated
     /// [`PoolClass::RecurrentState`] pool.
     pub fn has_separate_recurrent_pool(&self) -> bool {
-        self.stores.iter().any(|store| store.separate_recurrent_pool)
+        self.stores
+            .iter()
+            .any(|store| store.separate_recurrent_pool)
     }
 
     /// The total state (KV history slabs + recurrent bank slabs) one sequence
@@ -547,7 +599,11 @@ impl RequestRows {
     /// The rule from a plan's context limit, maximum launch rows, and method:
     /// the single owner shared by [`crate::planning::StateResourcePlan::request_slot_bytes`]
     /// and runtime [`Self::of`].
-    pub fn from_plan_parts(context_rows: usize, max_launch_rows: usize, method: crate::PlannedMethod) -> Self {
+    pub fn from_plan_parts(
+        context_rows: usize,
+        max_launch_rows: usize,
+        method: crate::PlannedMethod,
+    ) -> Self {
         Self {
             window: max_launch_rows as u64,
             method,
@@ -559,7 +615,11 @@ impl RequestRows {
     /// drafter's rows past them ([`crate::domain::claimed_through`]) and a
     /// launch's rows ahead.
     pub fn opening(self, rows: u64) -> u64 {
-        self.reach(crate::domain::claimed_through(0, usize::try_from(rows).expect("a request's rows fit usize"), self.method))
+        self.reach(crate::domain::claimed_through(
+            0,
+            usize::try_from(rows).expect("a request's rows fit usize"),
+            self.method,
+        ))
     }
 
     /// What a request whose step reaches row `through`
@@ -569,7 +629,11 @@ impl RequestRows {
     /// # Panics
     /// Where `through` is past the limit: no step writes past the context.
     pub fn reach(self, through: u64) -> u64 {
-        assert!(through <= self.limit, "invariant violated: a step reaches row {through}, past a request's {} rows", self.limit);
+        assert!(
+            through <= self.limit,
+            "invariant violated: a step reaches row {through}, past a request's {} rows",
+            self.limit
+        );
         through.saturating_add(self.window).min(self.limit)
     }
 }
@@ -580,14 +644,29 @@ impl RequestRows {
 pub(super) fn size(shape: &LoadShape, need: &Need) -> u64 {
     match need {
         Need::Request { rows, .. } => shape.state_bytes(*rows),
-        Need::LandingRows { rows, slot_bytes, .. } => rows.checked_mul(*slot_bytes).expect("landing rows' bytes fit u64"),
-        Need::BankFloor { bytes } | Need::RequestSlot { bytes } | Need::Grant { bytes, .. } => *bytes,
+        Need::LandingRows {
+            rows, slot_bytes, ..
+        } => rows
+            .checked_mul(*slot_bytes)
+            .expect("landing rows' bytes fit u64"),
+        Need::BankFloor { bytes } | Need::RequestSlot { bytes } | Need::Grant { bytes, .. } => {
+            *bytes
+        }
     }
 }
 
 impl CacheKind {
     /// In declaration order, which [`Self::index`] counts.
-    pub(super) const ALL: [Self; 7] = [Self::Spare, Self::GraphSlots, Self::Table, Self::Bank, Self::Prefix, Self::Drafter, Self::Vision];
+    pub(super) const ALL: [Self; 8] = [
+        Self::Spare,
+        Self::GraphSlots,
+        Self::Table,
+        Self::Bank,
+        Self::Prefix,
+        Self::Drafter,
+        Self::Vision,
+        Self::Audio,
+    ];
 
     /// Whether its holder measures what it is worth ([`Value`]): spare
     /// granules are worth nothing.

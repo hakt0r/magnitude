@@ -41,6 +41,7 @@ impl ValidatedDownloadPackage {
                         (ModelFileRole::Weights, Some(_)) => ComponentRole::Shard,
                         (ModelFileRole::Weights, None) => ComponentRole::Weights,
                         (ModelFileRole::Projector, _) => ComponentRole::Projector,
+                        (ModelFileRole::Audio, _) => ComponentRole::Audio,
                         (ModelFileRole::Draft, _) => ComponentRole::Draft,
                         (ModelFileRole::Mtp, _) => ComponentRole::Mtp,
                         (ModelFileRole::Auxiliary, _) => ComponentRole::Auxiliary,
@@ -172,6 +173,18 @@ fn validate_download_package(package: &ModelPackage) -> Result<(), InventoryErro
                     "projector target",
                 )?;
             }
+            ModelFileRelationship::AudioFor {
+                audio_file_id,
+                weights_file_id,
+            } => {
+                require_role(&files_by_id, audio_file_id, ModelFileRole::Audio, "audio")?;
+                require_role(
+                    &files_by_id,
+                    weights_file_id,
+                    ModelFileRole::Weights,
+                    "audio target",
+                )?;
+            }
             ModelFileRelationship::MtpFor {
                 mtp_file_id,
                 weights_file_id,
@@ -226,6 +239,13 @@ fn component_relationship(
                 projector: file.path.clone(),
                 model: path(weights_file_id),
             }),
+            ModelFileRelationship::AudioFor {
+                audio_file_id,
+                weights_file_id,
+            } if audio_file_id == &file.id => Some(ComponentRelationship::AudioFor {
+                audio: file.path.clone(),
+                model: path(weights_file_id),
+            }),
             ModelFileRelationship::MtpFor {
                 mtp_file_id,
                 weights_file_id,
@@ -267,10 +287,7 @@ fn require_role(
 
 pub fn validate_relative_path(path: &Path) -> Result<(), InventoryError> {
     let rendered = path.to_string_lossy();
-    if rendered.is_empty()
-        || rendered.len() > MAX_PATH_BYTES
-        || rendered.contains(['\0', '\\'])
-    {
+    if rendered.is_empty() || rendered.len() > MAX_PATH_BYTES || rendered.contains(['\0', '\\']) {
         return Err(InventoryError::InvalidRequest(
             "component path must be non-empty, bounded, and contain no NUL byte or backslash"
                 .to_owned(),
@@ -321,7 +338,9 @@ pub(crate) fn validate_repository(repository: &str) -> Result<(), InventoryError
 mod tests {
     use std::path::PathBuf;
 
-    use magnitude_service_contracts::models::{ModelFileId, ModelPackageId, ModelPackageProperties};
+    use magnitude_service_contracts::models::{
+        ModelFileId, ModelPackageId, ModelPackageProperties,
+    };
 
     use super::*;
 
@@ -387,7 +406,10 @@ mod tests {
 
         let primary = sharded.primary_weights().expect("primary weights");
         assert_eq!(primary.id, shard1_id);
-        assert_eq!(primary.path, std::path::Path::new("q4/model-00001-of-00002.gguf"));
+        assert_eq!(
+            primary.path,
+            std::path::Path::new("q4/model-00001-of-00002.gguf")
+        );
     }
 
     #[test]

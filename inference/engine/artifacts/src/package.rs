@@ -1,6 +1,6 @@
 use crate::{
-    gguf::{self, Directory, FileHeaders, GgufArtifact, HeaderSource, TensorDescriptor},
     ArtifactIdentity, Error, PackageIdentity, SplitError, TemplatePayload, TokenizerPayload,
+    gguf::{self, Directory, FileHeaders, GgufArtifact, HeaderSource, TensorDescriptor},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -54,6 +54,115 @@ impl ComponentManifest {
     }
 }
 
+/// The five token2wav GGUF paths a package carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token2WavPaths {
+    pub encoder: PathBuf,
+    pub flow: PathBuf,
+    pub extra: PathBuf,
+    pub hift: PathBuf,
+    pub prompt: PathBuf,
+}
+
+impl Token2WavPaths {
+    /// The standard file names in one token2wav directory.
+    pub fn from_directory(directory: impl AsRef<Path>) -> Self {
+        let directory = directory.as_ref();
+        Self {
+            encoder: directory.join("encoder.gguf"),
+            flow: directory.join("flow_matching.gguf"),
+            extra: directory.join("flow_extra.gguf"),
+            hift: directory.join("causal_hift.gguf"),
+            prompt: directory.join("prompt_cache.gguf"),
+        }
+    }
+
+    /// The five paths in role order.
+    pub fn paths(&self) -> [&Path; 5] {
+        [
+            self.encoder.as_path(),
+            self.flow.as_path(),
+            self.extra.as_path(),
+            self.hift.as_path(),
+            self.prompt.as_path(),
+        ]
+    }
+}
+
+/// Device-free description of the package's five token2wav GGUFs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Token2WavManifest {
+    pub encoder: ComponentManifest,
+    pub flow: ComponentManifest,
+    pub extra: ComponentManifest,
+    pub hift: ComponentManifest,
+    pub prompt: ComponentManifest,
+}
+
+impl Token2WavManifest {
+    fn paths(&self) -> Token2WavPaths {
+        Token2WavPaths {
+            encoder: self.encoder.path().to_path_buf(),
+            flow: self.flow.path().to_path_buf(),
+            extra: self.extra.path().to_path_buf(),
+            hift: self.hift.path().to_path_buf(),
+            prompt: self.prompt.path().to_path_buf(),
+        }
+    }
+}
+
+/// The five opened token2wav artifacts of a package.
+#[derive(Debug)]
+pub struct Token2WavComponents {
+    encoder: GgufArtifact,
+    flow: GgufArtifact,
+    extra: GgufArtifact,
+    hift: GgufArtifact,
+    prompt: GgufArtifact,
+}
+
+impl Token2WavComponents {
+    pub fn encoder(&self) -> &GgufArtifact {
+        &self.encoder
+    }
+
+    pub fn flow(&self) -> &GgufArtifact {
+        &self.flow
+    }
+
+    pub fn extra(&self) -> &GgufArtifact {
+        &self.extra
+    }
+
+    pub fn hift(&self) -> &GgufArtifact {
+        &self.hift
+    }
+
+    pub fn prompt(&self) -> &GgufArtifact {
+        &self.prompt
+    }
+
+    pub fn directories(&self) -> Token2WavDirectories<'_> {
+        Token2WavDirectories {
+            encoder: self.encoder.directory(),
+            flow: self.flow.directory(),
+            extra: self.extra.directory(),
+            hift: self.hift.directory(),
+            prompt: self.prompt.directory(),
+        }
+    }
+}
+
+/// The five token2wav component headers.
+#[derive(Clone, Copy, Debug)]
+pub struct Token2WavDirectories<'a> {
+    pub encoder: &'a Directory,
+    pub flow: &'a Directory,
+    pub extra: &'a Directory,
+    pub hift: &'a Directory,
+    pub prompt: &'a Directory,
+}
+
 /// Description of the package admitted by the host. The opened package itself
 /// is shared with the numerical worker so all reads use the admitted files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +172,15 @@ pub struct PackageManifest {
     pub projector: Option<ComponentManifest>,
     /// A separate draft model, carrying its own component identity.
     pub draft: Option<ComponentManifest>,
+    /// The optional audio encoder component.
+    #[serde(default)]
+    pub audio: Option<ComponentManifest>,
+    /// The optional TTS decoder component.
+    #[serde(default)]
+    pub tts: Option<ComponentManifest>,
+    /// The optional token2wav synthesis component.
+    #[serde(default)]
+    pub token2wav: Option<Token2WavManifest>,
 }
 
 /// Validated package metadata when tensor payloads have not been downloaded.
@@ -73,7 +191,72 @@ pub struct PackageHeaders {
     target: HeaderComponent,
     projector: Option<HeaderComponent>,
     draft: Option<(HeaderComponent, ArtifactIdentity)>,
+    audio: Option<HeaderComponent>,
+    audio_identity: Option<ArtifactIdentity>,
+    tts: Option<HeaderComponent>,
+    tts_identity: Option<ArtifactIdentity>,
+    token2wav: Option<HeaderToken2Wav>,
     identity: PackageIdentity,
+}
+
+/// One token2wav component's five headers and identities.
+#[derive(Debug)]
+struct HeaderToken2Wav {
+    encoder: HeaderComponent,
+    flow: HeaderComponent,
+    extra: HeaderComponent,
+    hift: HeaderComponent,
+    prompt: HeaderComponent,
+    identities: [ArtifactIdentity; 5],
+}
+
+impl HeaderToken2Wav {
+    fn inspect(paths: &Token2WavPaths, headers: &dyn HeaderSource) -> Result<Self, Error> {
+        Ok(Self {
+            encoder: HeaderComponent::inspect(&paths.encoder, headers)?,
+            flow: HeaderComponent::inspect(&paths.flow, headers)?,
+            extra: HeaderComponent::inspect(&paths.extra, headers)?,
+            hift: HeaderComponent::inspect(&paths.hift, headers)?,
+            prompt: HeaderComponent::inspect(&paths.prompt, headers)?,
+            identities: [
+                ArtifactIdentity::for_open(),
+                ArtifactIdentity::for_open(),
+                ArtifactIdentity::for_open(),
+                ArtifactIdentity::for_open(),
+                ArtifactIdentity::for_open(),
+            ],
+        })
+    }
+
+    fn directories(&self) -> Token2WavDirectories<'_> {
+        Token2WavDirectories {
+            encoder: &self.encoder.directory,
+            flow: &self.flow.directory,
+            extra: &self.extra.directory,
+            hift: &self.hift.directory,
+            prompt: &self.prompt.directory,
+        }
+    }
+
+    fn manifest(&self) -> Token2WavManifest {
+        Token2WavManifest {
+            encoder: self.encoder.manifest(self.identities[0]),
+            flow: self.flow.manifest(self.identities[1]),
+            extra: self.extra.manifest(self.identities[2]),
+            hift: self.hift.manifest(self.identities[3]),
+            prompt: self.prompt.manifest(self.identities[4]),
+        }
+    }
+
+    fn into_manifest(self) -> Token2WavManifest {
+        Token2WavManifest {
+            encoder: self.encoder.into_manifest(self.identities[0]),
+            flow: self.flow.into_manifest(self.identities[1]),
+            extra: self.extra.into_manifest(self.identities[2]),
+            hift: self.hift.into_manifest(self.identities[3]),
+            prompt: self.prompt.into_manifest(self.identities[4]),
+        }
+    }
 }
 
 /// One component's headers and its files' logical sizes.
@@ -121,7 +304,25 @@ impl PackageHeaders {
     /// shard of a split GGUF) and an optional explicit projector header.
     /// No tensor payload is read or required to exist.
     pub fn open(target: impl AsRef<Path>, projector: Option<&Path>) -> Result<Self, Error> {
-        Self::open_from(target, projector, &FileHeaders)
+        Self::open_with_audio(target, projector, None)
+    }
+
+    /// Inspect a target, projector and optional audio component headers.
+    pub fn open_with_audio(
+        target: impl AsRef<Path>,
+        projector: Option<&Path>,
+        audio: Option<&Path>,
+    ) -> Result<Self, Error> {
+        Self::open_audio_from(target, projector, audio, &FileHeaders)
+    }
+
+    pub fn open_audio_from(
+        target: impl AsRef<Path>,
+        projector: Option<&Path>,
+        audio: Option<&Path>,
+        headers: &dyn HeaderSource,
+    ) -> Result<Self, Error> {
+        Self::open_shards_from_audio(&[target.as_ref().to_path_buf()], projector, audio, headers)
     }
 
     /// [`Self::open`] with headers from `headers`.
@@ -130,16 +331,13 @@ impl PackageHeaders {
         projector: Option<&Path>,
         headers: &dyn HeaderSource,
     ) -> Result<Self, Error> {
-        Self::open_shards_from(&[target.as_ref().to_path_buf()], projector, headers)
+        Self::open_shards_from_audio(&[target.as_ref().to_path_buf()], projector, None, headers)
     }
 
     /// Inspect a target's headers from its explicit shard paths (in shard
     /// order) and an optional explicit projector header. No tensor payload is
     /// read or required to exist.
-    pub fn open_shards(
-        target_shards: &[PathBuf],
-        projector: Option<&Path>,
-    ) -> Result<Self, Error> {
+    pub fn open_shards(target_shards: &[PathBuf], projector: Option<&Path>) -> Result<Self, Error> {
         Self::open_shards_from(target_shards, projector, &FileHeaders)
     }
 
@@ -147,6 +345,28 @@ impl PackageHeaders {
     pub fn open_shards_from(
         target_shards: &[PathBuf],
         projector: Option<&Path>,
+        headers: &dyn HeaderSource,
+    ) -> Result<Self, Error> {
+        Self::open_shards_from_audio(target_shards, projector, None, headers)
+    }
+
+    pub fn open_shards_from_audio(
+        target_shards: &[PathBuf],
+        projector: Option<&Path>,
+        audio: Option<&Path>,
+        headers: &dyn HeaderSource,
+    ) -> Result<Self, Error> {
+        Self::open_shards_from_components(target_shards, projector, audio, None, None, headers)
+    }
+
+    /// Inspect a target's headers and its optional audio, TTS and token2wav
+    /// components.
+    pub fn open_shards_from_components(
+        target_shards: &[PathBuf],
+        projector: Option<&Path>,
+        audio: Option<&Path>,
+        tts: Option<&Path>,
+        token2wav: Option<&Token2WavPaths>,
         headers: &dyn HeaderSource,
     ) -> Result<Self, Error> {
         require_distinct_files(
@@ -165,16 +385,72 @@ impl PackageHeaders {
         let projector = projector
             .map(|projector| HeaderComponent::inspect(projector, headers))
             .transpose()?;
+        if let Some(audio) = audio {
+            let others = target
+                .files
+                .iter()
+                .chain(projector.iter().flat_map(|projector| &projector.files))
+                .map(|file| file.path.as_path());
+            require_distinct_files(others, [audio], headers, DISTINCT_AUDIO)?;
+        }
+        let audio = audio
+            .map(|audio| HeaderComponent::inspect(audio, headers))
+            .transpose()?;
+        if let Some(tts) = tts {
+            let others = target
+                .files
+                .iter()
+                .chain(projector.iter().flat_map(|projector| &projector.files))
+                .chain(audio.iter().flat_map(|audio| &audio.files))
+                .map(|file| file.path.as_path());
+            require_distinct_files(others, [tts], headers, DISTINCT_TTS)?;
+        }
+        let tts = tts
+            .map(|tts| HeaderComponent::inspect(tts, headers))
+            .transpose()?;
+        if let Some(paths) = token2wav {
+            let mut preceding: Vec<&Path> = Vec::with_capacity(5);
+            for path in paths.paths() {
+                let others = target
+                    .files
+                    .iter()
+                    .chain(projector.iter().flat_map(|projector| &projector.files))
+                    .chain(audio.iter().flat_map(|audio| &audio.files))
+                    .chain(tts.iter().flat_map(|tts| &tts.files))
+                    .map(|file| file.path.as_path())
+                    .chain(preceding.iter().copied());
+                require_distinct_files(others, [path], headers, DISTINCT_TOKEN2WAV)?;
+                preceding.push(path);
+            }
+        }
+        let token2wav = token2wav
+            .map(|paths| HeaderToken2Wav::inspect(paths, headers))
+            .transpose()?;
         let identity = PackageIdentity {
             target: ArtifactIdentity::for_open(),
             projector: projector.as_ref().map(|_| ArtifactIdentity::for_open()),
         };
+        let audio_identity = Self::audio_identity_for(&audio);
+        let tts_identity = Self::tts_identity_for(&tts);
         Ok(Self {
             target,
             projector,
             draft: None,
+            audio,
+            audio_identity,
+            tts,
+            tts_identity,
+            token2wav,
             identity,
         })
+    }
+
+    fn audio_identity_for(audio: &Option<HeaderComponent>) -> Option<ArtifactIdentity> {
+        audio.as_ref().map(|_| ArtifactIdentity::for_open())
+    }
+
+    fn tts_identity_for(tts: &Option<HeaderComponent>) -> Option<ArtifactIdentity> {
+        tts.as_ref().map(|_| ArtifactIdentity::for_open())
     }
 
     /// Inspect one component's headers from disk without attaching it to a
@@ -192,7 +468,11 @@ impl PackageHeaders {
     }
 
     /// [`Self::add_draft`] with the draft's header from `headers`.
-    pub fn add_draft_from(&mut self, draft: &Path, headers: &dyn HeaderSource) -> Result<(), Error> {
+    pub fn add_draft_from(
+        &mut self,
+        draft: &Path,
+        headers: &dyn HeaderSource,
+    ) -> Result<(), Error> {
         let component = HeaderComponent::inspect(draft, headers)?;
         self.add_preopened_draft_with(draft, component.directory, component.files, headers)
     }
@@ -223,7 +503,10 @@ impl PackageHeaders {
             .chain(self.projector.iter().flat_map(|projector| &projector.files))
             .map(|file| file.path.as_path());
         require_distinct_files(others, [draft], headers, DISTINCT_DRAFT)?;
-        self.draft = Some((HeaderComponent { directory, files }, ArtifactIdentity::for_open()));
+        self.draft = Some((
+            HeaderComponent { directory, files },
+            ArtifactIdentity::for_open(),
+        ));
         Ok(())
     }
 
@@ -239,6 +522,18 @@ impl PackageHeaders {
 
     pub fn draft(&self) -> Option<&Directory> {
         self.draft.as_ref().map(|(draft, _)| &draft.directory)
+    }
+
+    pub fn audio(&self) -> Option<&Directory> {
+        self.audio.as_ref().map(|audio| &audio.directory)
+    }
+
+    pub fn tts(&self) -> Option<&Directory> {
+        self.tts.as_ref().map(|tts| &tts.directory)
+    }
+
+    pub fn token2wav(&self) -> Option<Token2WavDirectories<'_>> {
+        self.token2wav.as_ref().map(HeaderToken2Wav::directories)
     }
 
     pub fn identity(&self) -> PackageIdentity {
@@ -261,6 +556,17 @@ impl PackageHeaders {
                 .draft
                 .as_ref()
                 .map(|(draft, identity)| draft.manifest(*identity)),
+            audio: self
+                .audio
+                .as_ref()
+                .zip(self.audio_identity)
+                .map(|(audio, identity)| audio.manifest(identity)),
+            tts: self
+                .tts
+                .as_ref()
+                .zip(self.tts_identity)
+                .map(|(tts, identity)| tts.manifest(identity)),
+            token2wav: self.token2wav.as_ref().map(HeaderToken2Wav::manifest),
         }
     }
 
@@ -277,6 +583,15 @@ impl PackageHeaders {
             draft: self
                 .draft
                 .map(|(draft, identity)| draft.into_manifest(identity)),
+            audio: self
+                .audio
+                .zip(self.audio_identity)
+                .map(|(audio, identity)| audio.into_manifest(identity)),
+            tts: self
+                .tts
+                .zip(self.tts_identity)
+                .map(|(tts, identity)| tts.into_manifest(identity)),
+            token2wav: self.token2wav.map(HeaderToken2Wav::into_manifest),
         }
     }
 }
@@ -293,6 +608,9 @@ pub struct Package {
     store: PathBuf,
     projector: Option<GgufArtifact>,
     draft: Option<GgufArtifact>,
+    audio: Option<GgufArtifact>,
+    tts: Option<GgufArtifact>,
+    token2wav: Option<Token2WavComponents>,
     identity: PackageIdentity,
     tokenizer: TokenizerPayload,
     templates: TemplatePayload,
@@ -362,6 +680,9 @@ impl Package {
             store,
             projector,
             draft: None,
+            audio: None,
+            tts: None,
+            token2wav: None,
             identity,
             tokenizer,
             templates,
@@ -383,6 +704,35 @@ impl Package {
     /// the opened package carries the host's identities so both sides name
     /// the same package.
     pub fn open_manifest(manifest: &PackageManifest) -> Result<Self, Error> {
+        Self::open_manifest_with(manifest, None)
+    }
+
+    /// [`Self::open_manifest`] with an optional explicit audio component
+    /// path. A manifest that already names its audio component keeps it; an
+    /// explicit path attaches one to a manifest opened without it.
+    pub fn open_manifest_with(
+        manifest: &PackageManifest,
+        audio: Option<&Path>,
+    ) -> Result<Self, Error> {
+        Self::open_manifest_with_tts(manifest, audio, None)
+    }
+
+    pub fn open_manifest_with_tts(
+        manifest: &PackageManifest,
+        audio: Option<&Path>,
+        tts: Option<&Path>,
+    ) -> Result<Self, Error> {
+        Self::open_manifest_with_token2wav(manifest, audio, tts, None)
+    }
+
+    /// [`Self::open_manifest`] with optional explicit audio, TTS and token2wav
+    /// components. A manifest that already names a component keeps it.
+    pub fn open_manifest_with_token2wav(
+        manifest: &PackageManifest,
+        audio: Option<&Path>,
+        tts: Option<&Path>,
+        token2wav: Option<&Token2WavPaths>,
+    ) -> Result<Self, Error> {
         let target_shards: Vec<PathBuf> = manifest
             .target
             .files
@@ -414,10 +764,43 @@ impl Package {
         {
             admitted(artifact, component)?;
         }
-        if let (Some(artifact), Some(component)) =
-            (package.draft.as_mut(), manifest.draft.as_ref())
+        if let (Some(artifact), Some(component)) = (package.draft.as_mut(), manifest.draft.as_ref())
         {
             admitted(artifact, component)?;
+        }
+        match (&manifest.audio, audio) {
+            (Some(component), _) => {
+                package = package.with_audio(component.path())?;
+                if let Some(artifact) = package.audio.as_mut() {
+                    admitted(artifact, component)?;
+                }
+            }
+            (None, Some(audio)) => package = package.with_audio(audio)?,
+            (None, None) => {}
+        }
+        match (&manifest.tts, tts) {
+            (Some(component), _) => {
+                package = package.with_tts(component.path())?;
+                if let Some(artifact) = package.tts.as_mut() {
+                    admitted(artifact, component)?;
+                }
+            }
+            (None, Some(tts)) => package = package.with_tts(tts)?,
+            (None, None) => {}
+        }
+        match (&manifest.token2wav, token2wav) {
+            (Some(components), _) => {
+                package = package.with_token2wav(&components.paths())?;
+                if let Some(artifacts) = package.token2wav.as_mut() {
+                    admitted(&mut artifacts.encoder, &components.encoder)?;
+                    admitted(&mut artifacts.flow, &components.flow)?;
+                    admitted(&mut artifacts.extra, &components.extra)?;
+                    admitted(&mut artifacts.hift, &components.hift)?;
+                    admitted(&mut artifacts.prompt, &components.prompt)?;
+                }
+            }
+            (None, Some(token2wav)) => package = package.with_token2wav(token2wav)?,
+            (None, None) => {}
         }
         package.identity = manifest.identity;
         Ok(package)
@@ -431,6 +814,19 @@ impl Package {
             .target
             .sources()
             .chain(self.projector.iter().flat_map(GgufArtifact::sources))
+            .chain(self.audio.iter().flat_map(GgufArtifact::sources))
+            .chain(self.tts.iter().flat_map(GgufArtifact::sources))
+            .chain(self.token2wav.iter().flat_map(|token2wav| {
+                [
+                    &token2wav.encoder,
+                    &token2wav.flow,
+                    &token2wav.extra,
+                    &token2wav.hift,
+                    &token2wav.prompt,
+                ]
+                .into_iter()
+                .flat_map(GgufArtifact::sources)
+            }))
             .map(|source| source.path());
         require_distinct_files(
             others,
@@ -440,6 +836,109 @@ impl Package {
         )?;
         self.draft = Some(draft);
         Ok(self)
+    }
+
+    /// Add an audio encoder component to the package.
+    pub fn with_audio(mut self, audio: impl AsRef<Path>) -> Result<Self, Error> {
+        let audio = GgufArtifact::open(audio.as_ref())?;
+        let others = self
+            .target
+            .sources()
+            .chain(self.projector.iter().flat_map(GgufArtifact::sources))
+            .chain(self.draft.iter().flat_map(GgufArtifact::sources))
+            .chain(self.tts.iter().flat_map(GgufArtifact::sources))
+            .chain(self.token2wav.iter().flat_map(|token2wav| {
+                [
+                    &token2wav.encoder,
+                    &token2wav.flow,
+                    &token2wav.extra,
+                    &token2wav.hift,
+                    &token2wav.prompt,
+                ]
+                .into_iter()
+                .flat_map(GgufArtifact::sources)
+            }))
+            .map(|source| source.path());
+        require_distinct_files(
+            others,
+            audio.sources().map(|source| source.path()),
+            &FileHeaders,
+            DISTINCT_AUDIO,
+        )?;
+        self.audio = Some(audio);
+        Ok(self)
+    }
+
+    /// Add a TTS decoder component to the package.
+    pub fn with_tts(mut self, tts: impl AsRef<Path>) -> Result<Self, Error> {
+        let tts = GgufArtifact::open(tts.as_ref())?;
+        let others = self
+            .target
+            .sources()
+            .chain(self.projector.iter().flat_map(GgufArtifact::sources))
+            .chain(self.draft.iter().flat_map(GgufArtifact::sources))
+            .chain(self.audio.iter().flat_map(GgufArtifact::sources))
+            .chain(self.token2wav.iter().flat_map(|token2wav| {
+                [
+                    &token2wav.encoder,
+                    &token2wav.flow,
+                    &token2wav.extra,
+                    &token2wav.hift,
+                    &token2wav.prompt,
+                ]
+                .into_iter()
+                .flat_map(GgufArtifact::sources)
+            }))
+            .map(|source| source.path());
+        require_distinct_files(
+            others,
+            tts.sources().map(|source| source.path()),
+            &FileHeaders,
+            DISTINCT_TTS,
+        )?;
+        self.tts = Some(tts);
+        Ok(self)
+    }
+
+    /// Add the five token2wav synthesis artifacts to the package.
+    pub fn with_token2wav(mut self, paths: &Token2WavPaths) -> Result<Self, Error> {
+        let mut artifacts = Vec::with_capacity(5);
+        for path in paths.paths() {
+            let artifact = GgufArtifact::open(path)?;
+            let others = self
+                .target
+                .sources()
+                .chain(self.projector.iter().flat_map(GgufArtifact::sources))
+                .chain(self.draft.iter().flat_map(GgufArtifact::sources))
+                .chain(self.audio.iter().flat_map(GgufArtifact::sources))
+                .chain(self.tts.iter().flat_map(GgufArtifact::sources))
+                .chain(artifacts.iter().flat_map(GgufArtifact::sources))
+                .map(|source| source.path());
+            require_distinct_files(
+                others,
+                artifact.sources().map(|source| source.path()),
+                &FileHeaders,
+                DISTINCT_TOKEN2WAV,
+            )?;
+            artifacts.push(artifact);
+        }
+        let [encoder, flow, extra, hift, prompt] = artifacts
+            .try_into()
+            .map_err(|_| Error::Invalid("a token2wav component needs five artifacts".into()))?;
+        self.token2wav = Some(Token2WavComponents {
+            encoder,
+            flow,
+            extra,
+            hift,
+            prompt,
+        });
+        Ok(self)
+    }
+
+    /// Add the five token2wav artifacts from the standard names in one
+    /// directory.
+    pub fn with_token2wav_dir(self, directory: impl AsRef<Path>) -> Result<Self, Error> {
+        self.with_token2wav(&Token2WavPaths::from_directory(directory))
     }
 
     fn open_paths(target_path: &Path, projector_path: Option<&Path>) -> Result<Self, Error> {
@@ -463,6 +962,18 @@ impl Package {
         self.draft.as_ref()
     }
 
+    pub fn audio(&self) -> Option<&GgufArtifact> {
+        self.audio.as_ref()
+    }
+
+    pub fn tts(&self) -> Option<&GgufArtifact> {
+        self.tts.as_ref()
+    }
+
+    pub fn token2wav(&self) -> Option<&Token2WavComponents> {
+        self.token2wav.as_ref()
+    }
+
     pub fn identity(&self) -> PackageIdentity {
         self.identity
     }
@@ -481,12 +992,24 @@ impl Package {
             target: component_manifest(&self.target),
             projector: self.projector.as_ref().map(component_manifest),
             draft: self.draft.as_ref().map(component_manifest),
+            audio: self.audio.as_ref().map(component_manifest),
+            tts: self.tts.as_ref().map(component_manifest),
+            token2wav: self.token2wav.as_ref().map(|token2wav| Token2WavManifest {
+                encoder: component_manifest(token2wav.encoder()),
+                flow: component_manifest(token2wav.flow()),
+                extra: component_manifest(token2wav.extra()),
+                hift: component_manifest(token2wav.hift()),
+                prompt: component_manifest(token2wav.prompt()),
+            }),
         }
     }
 }
 
 const DISTINCT_PROJECTOR: &str = "target and projector must be distinct package components";
 const DISTINCT_DRAFT: &str = "the draft must be a distinct package component";
+const DISTINCT_AUDIO: &str = "the audio component must be a distinct package component";
+const DISTINCT_TTS: &str = "the TTS component must be a distinct package component";
+const DISTINCT_TOKEN2WAV: &str = "the token2wav components must be distinct package components";
 
 /// Cross-platform underlying-file identity used for every duplicate-component
 /// check in this module: `(dev, ino)` on Unix, canonicalized and normalized
@@ -618,7 +1141,9 @@ fn discover_projector(target: &Path) -> Result<Option<PathBuf>, Error> {
 #[cfg(test)]
 mod tests {
     use super::{Package, PackageHeaders};
-    use crate::gguf::{Encoding, Metadata, Scalar, StoredHeader, StoredMetadata, StoredType, Value, ValueType};
+    use crate::gguf::{
+        Encoding, Metadata, Scalar, StoredHeader, StoredMetadata, StoredType, Value, ValueType,
+    };
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -792,40 +1317,48 @@ mod tests {
         std::os::unix::fs::symlink(&target, &symlink).unwrap();
         std::fs::hard_link(&target, &hardlink).unwrap();
 
-        assert!(super::require_distinct_files(
-            [target.as_path()],
-            [other.as_path()],
-            &super::FileHeaders,
-            super::DISTINCT_PROJECTOR,
-        )
-        .is_ok());
-        assert!(super::require_distinct_files(
-            [target.as_path()],
-            [symlink.as_path()],
-            &super::FileHeaders,
-            super::DISTINCT_PROJECTOR,
-        )
-        .is_err());
-        assert!(super::require_distinct_files(
-            [target.as_path()],
-            [hardlink.as_path()],
-            &super::FileHeaders,
-            super::DISTINCT_PROJECTOR,
-        )
-        .is_err());
+        assert!(
+            super::require_distinct_files(
+                [target.as_path()],
+                [other.as_path()],
+                &super::FileHeaders,
+                super::DISTINCT_PROJECTOR,
+            )
+            .is_ok()
+        );
+        assert!(
+            super::require_distinct_files(
+                [target.as_path()],
+                [symlink.as_path()],
+                &super::FileHeaders,
+                super::DISTINCT_PROJECTOR,
+            )
+            .is_err()
+        );
+        assert!(
+            super::require_distinct_files(
+                [target.as_path()],
+                [hardlink.as_path()],
+                &super::FileHeaders,
+                super::DISTINCT_PROJECTOR,
+            )
+            .is_err()
+        );
         // Sibling discovery also skips hardlinks/symlinks pointing to target.
         assert_eq!(super::discover_projector(&target).unwrap(), None);
 
         // Fallback path identity still rejects duplicate virtual/missing paths.
         let missing = root.join("missing.gguf");
         let missing_dot = root.join(".").join("missing.gguf");
-        assert!(super::require_distinct_files(
-            [missing.as_path()],
-            [missing_dot.as_path()],
-            &super::FileHeaders,
-            super::DISTINCT_DRAFT,
-        )
-        .is_err());
+        assert!(
+            super::require_distinct_files(
+                [missing.as_path()],
+                [missing_dot.as_path()],
+                &super::FileHeaders,
+                super::DISTINCT_DRAFT,
+            )
+            .is_err()
+        );
 
         std::fs::remove_dir_all(&root).unwrap();
     }

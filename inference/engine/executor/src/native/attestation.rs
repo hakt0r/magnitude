@@ -27,6 +27,7 @@ pub struct AttestedPrograms {
     pub(super) target: AttestedTarget,
     pub(super) drafter: Option<AttestedDrafter>,
     pub(super) vision: Option<AttestedVision>,
+    pub(super) audio: Option<AttestedAudio>,
     pub(super) state: AttestedState,
     pub(super) imports: std::cell::RefCell<Vec<(ImportProgramSlot, AttestedImport)>>,
     /// The copy of a step's token rows
@@ -36,6 +37,7 @@ pub struct AttestedPrograms {
     target_readout_graphs: Option<std::sync::Arc<crate::PreparedTargetReadoutGraphs>>,
     drafter_graphs: Option<crate::PreparedDrafterGraphs>,
     vision_graphs: Option<Rc<crate::programs::native_vision::PreparedVisionGraphs>>,
+    audio_graphs: Option<Rc<crate::programs::native_audio::PreparedAudioGraphs>>,
     state_graphs: Option<Rc<crate::programs::native_state::PreparedStateCopyGraphs>>,
 }
 
@@ -141,11 +143,18 @@ fn source_f32s(
         .ok_or_else(|| format!("{role:?} is not planned"))?;
     let bytes = tuning.weights.source_bytes(plan, false)?;
     let (width, value): (usize, fn(&[u8]) -> f32) = if plan.source == seismic::Element::f32() {
-        (4, |chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+        (4, |chunk| {
+            f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+        })
     } else if plan.source == seismic::Element::bf16() {
-        (2, |chunk| f32::from_bits(u32::from(u16::from_le_bytes([chunk[0], chunk[1]])) << 16))
+        (2, |chunk| {
+            f32::from_bits(u32::from(u16::from_le_bytes([chunk[0], chunk[1]])) << 16)
+        })
     } else {
-        return Err(format!("{role:?} is stored as {}, not f32 or bf16", plan.source.name()));
+        return Err(format!(
+            "{role:?} is stored as {}, not f32 or bf16",
+            plan.source.name()
+        ));
     };
     if bytes.len() % width != 0 {
         return Err(format!("{role:?} holds {} bytes", bytes.len()));
@@ -331,6 +340,12 @@ pub(crate) struct AttestedVision {
     pub kernels: super::VisionKernels,
 }
 
+/// Every kernel of the audio encoder's program.
+#[derive(Clone)]
+pub(crate) struct AttestedAudio {
+    pub kernels: super::AudioKernels,
+}
+
 #[derive(Clone)]
 pub(crate) struct AttestedState {
     pub feature_copy: NativeKernel<feature_copy::Entry>,
@@ -397,14 +412,37 @@ impl AttestedPrograms {
     /// family's plans are the readout family's
     /// (`PreparedTargetReadoutGraphs`), so the readout family counts them.
     pub(crate) fn graph_replays(&self) -> Vec<(&'static str, seismic::GraphReplays)> {
-        let named = |name: &'static str, family: &seismic::NativeGraphFamily| (name, family.graph_replays());
+        let named = |name: &'static str, family: &seismic::NativeGraphFamily| {
+            (name, family.graph_replays())
+        };
         self.target_graphs
             .iter()
             .map(|graphs| named("target", graphs.family()))
-            .chain(self.target_readout_graphs.iter().map(|graphs| named("readout", graphs.family())))
-            .chain(self.drafter_graphs.iter().map(|graphs| named("drafter", graphs.family())))
-            .chain(self.vision_graphs.iter().map(|graphs| named("vision", graphs.family())))
-            .chain(self.state_graphs.iter().map(|graphs| named("state", graphs.family())))
+            .chain(
+                self.target_readout_graphs
+                    .iter()
+                    .map(|graphs| named("readout", graphs.family())),
+            )
+            .chain(
+                self.drafter_graphs
+                    .iter()
+                    .map(|graphs| named("drafter", graphs.family())),
+            )
+            .chain(
+                self.vision_graphs
+                    .iter()
+                    .map(|graphs| named("vision", graphs.family())),
+            )
+            .chain(
+                self.audio_graphs
+                    .iter()
+                    .map(|graphs| named("audio", graphs.family())),
+            )
+            .chain(
+                self.state_graphs
+                    .iter()
+                    .map(|graphs| named("state", graphs.family())),
+            )
             .collect()
     }
 
@@ -412,7 +450,9 @@ impl AttestedPrograms {
     /// use (`seismic::NativeGraphFamily::records_decode_ahead`), so that a
     /// bank shrink's step records none: CUDA's only.
     pub(crate) fn records_decode_ahead(&self) -> bool {
-        self.target_graphs.iter().any(|graphs| graphs.family().records_decode_ahead())
+        self.target_graphs
+            .iter()
+            .any(|graphs| graphs.family().records_decode_ahead())
     }
 
     pub fn readout_choices(&self) -> &[crate::ReadoutClassChoice] {
@@ -501,6 +541,7 @@ impl AttestedPrograms {
         method: crate::PlannedMethod,
     ) -> Result<(), String> {
         let vision_plan = programs.vision();
+        let audio_plan = programs.audio();
         let (target_state, head_state) = (state.target_state(), state.head_state());
         let row_classes = magnitude_batching::row_classes(limits.max_launch_rows)
             .into_iter()
@@ -517,9 +558,17 @@ impl AttestedPrograms {
         {
             return Err("attested vision, program plan and model definition disagree".into());
         }
+        if self.audio.is_some() != audio_plan.is_some()
+            || self.audio.is_some() != definition.audio.is_some()
+        {
+            return Err("attested audio, program plan and model definition disagree".into());
+        }
         self.prepare_drafter_graphs(device, load, definition, programs, state, limits, method)?;
         if vision_plan.is_some() {
             self.prepare_vision_graphs(device, load, definition, limits.max_image_cells)?;
+        }
+        if audio_plan.is_some() {
+            self.prepare_audio_graphs(device, load, definition)?;
         }
         let state_classes = crate::programs::native_state::state_copy_classes(
             target_state,
@@ -669,6 +718,28 @@ impl AttestedPrograms {
         self.vision_graphs.as_ref()
     }
 
+    pub fn audio_graphs(&self) -> Option<&Rc<crate::programs::native_audio::PreparedAudioGraphs>> {
+        self.audio_graphs.as_ref()
+    }
+
+    pub fn prepare_audio_graphs(
+        &mut self,
+        device: &Device,
+        load: &crate::ModelLoadPlan,
+        definition: &magnitude_family_contracts::ModelDefinition,
+    ) -> Result<(), String> {
+        if let (Some(handles), Some(audio)) = (&self.audio, definition.audio.as_deref()) {
+            let classes = crate::programs::native_audio::audio_frame_classes(audio)?;
+            self.audio_graphs = Some(Rc::new(
+                crate::programs::native_audio::PreparedAudioGraphs::prepare_classes(
+                    device, handles, load, audio, classes,
+                )
+                .map_err(|error| error.to_string())?,
+            ));
+        }
+        Ok(())
+    }
+
     /// Prepare the sealed native vision graph family for `definition.vision`
     /// across the cell-class ladder up to `max_image_cells`. Used by both
     /// single-device [`Self::prepare_graphs`] and sharded rank-0 vision loading.
@@ -722,21 +793,29 @@ impl AttestedPrograms {
     /// ([`Self::expert_bank_sites`], and the refusals it kept): the layers
     /// the plan charges a site's words and buffers for, and those whose
     /// arithmetic was refused (`ExecutionPlanDraft::finalize_sites`).
-    pub fn sited_layers(&self, plan: &crate::ExpertBankPlan) -> Result<Vec<crate::planning::LayerSite>, String> {
+    pub fn sited_layers(
+        &self,
+        plan: &crate::ExpertBankPlan,
+    ) -> Result<Vec<crate::planning::LayerSite>, String> {
         use crate::planning::LayerSite;
         let sites = self.expert_bank_sites(plan)?;
         plan.layers()
             .iter()
             .zip(sites)
             .map(|(layer, site)| {
-                Ok(match (site, &self.target.blocks[layer.sublayer().block as usize].site_refused) {
-                    (Some(site), _) => match site.admitted {
-                        Some(_) => LayerSite::Served,
-                        None => LayerSite::Pending,
+                Ok(
+                    match (
+                        site,
+                        &self.target.blocks[layer.sublayer().block as usize].site_refused,
+                    ) {
+                        (Some(site), _) => match site.admitted {
+                            Some(_) => LayerSite::Served,
+                            None => LayerSite::Pending,
+                        },
+                        (None, Some(reason)) => LayerSite::Refused(reason.clone()),
+                        (None, None) => LayerSite::Unserved,
                     },
-                    (None, Some(reason)) => LayerSite::Refused(reason.clone()),
-                    (None, None) => LayerSite::Unserved,
-                })
+                )
             })
             .collect()
     }
@@ -744,7 +823,10 @@ impl AttestedPrograms {
     /// Each streamed layer's CPU site, where its bank entries serve one
     /// (`ExpertBankKernels::site`: its form and its admission),
     /// else none.
-    pub(crate) fn expert_bank_sites(&self, plan: &crate::ExpertBankPlan) -> Result<Vec<Option<super::BankSite>>, String> {
+    pub(crate) fn expert_bank_sites(
+        &self,
+        plan: &crate::ExpertBankPlan,
+    ) -> Result<Vec<Option<super::BankSite>>, String> {
         plan.layers()
             .iter()
             .enumerate()
@@ -862,12 +944,10 @@ impl AttestedPrograms {
     /// The prepared programs' device identity owner, retained with every
     /// prepared group: the one word [`Self::DEVICE_BYTES`] charges.
     pub(super) fn owner(charges: &seismic::Charges) -> Result<Tensor, CatalogFailure> {
-        Tensor::zeros(charges, Element::u32(), &[1]).map_err(|error| {
-            CatalogFailure::Preparation {
-                entry: "catalog_owner",
-                bindings: "A=u32".into(),
-                outcome: error.to_string(),
-            }
+        Tensor::zeros(charges, Element::u32(), &[1]).map_err(|error| CatalogFailure::Preparation {
+            entry: "catalog_owner",
+            bindings: "A=u32".into(),
+            outcome: error.to_string(),
         })
     }
 
@@ -1001,7 +1081,10 @@ impl AttestedPrograms {
     }
 
     #[inline(never)]
-    fn qualification_report(topology: &ProgramPlan, is_block_attn_res: bool) -> QualificationReport {
+    fn qualification_report(
+        topology: &ProgramPlan,
+        is_block_attn_res: bool,
+    ) -> QualificationReport {
         let mut cases = Vec::new();
         let mut include = |case| {
             if !cases.contains(&case) {
@@ -1073,7 +1156,9 @@ impl AttestedPrograms {
             tuning,
             None,
         )?;
-        Ok(Box::new(NativePreparationCache::prepare_programs(inputs, unprepared)?))
+        Ok(Box::new(NativePreparationCache::prepare_programs(
+            inputs, unprepared,
+        )?))
     }
 
     #[inline(never)]
@@ -1300,10 +1385,7 @@ impl AttestedPrograms {
                     .clone()
                     .ok_or_else(|| missing("token_confidence", "shared head"))?,
             }))),
-            (
-                Some(DrafterProgramPlan::Head(head_plan)),
-                Some(PreparedDrafter::Head(handles)),
-            ) => {
+            (Some(DrafterProgramPlan::Head(head_plan)), Some(PreparedDrafter::Head(handles))) => {
                 let mut blocks = Vec::with_capacity(head_plan.blocks().len());
                 for (head_index, &binding) in head_plan.blocks().iter().enumerate() {
                     let logits = handles
@@ -1450,24 +1532,24 @@ impl AttestedPrograms {
                     .map(|block| {
                         let feed_forward = match block.feed_forward {
                             FeedForwardProgramSlot::Dense(binding) => AttestedFeedForward::Dense(
-                                handles.dense.get(&binding).cloned().ok_or_else(|| {
-                                    missing("draft_dense_stages", binding)
-                                })?,
+                                handles
+                                    .dense
+                                    .get(&binding)
+                                    .cloned()
+                                    .ok_or_else(|| missing("draft_dense_stages", binding))?,
                             ),
                             FeedForwardProgramSlot::Routed(binding) => AttestedFeedForward::Routed(
-                                handles.routed.get(&binding).cloned().ok_or_else(|| {
-                                    missing("draft_routed_stages", binding)
-                                })?,
+                                handles
+                                    .routed
+                                    .get(&binding)
+                                    .cloned()
+                                    .ok_or_else(|| missing("draft_routed_stages", binding))?,
                             ),
                             FeedForwardProgramSlot::GeneralRouted(binding) => {
                                 AttestedFeedForward::GeneralRouted(
-                                    handles
-                                        .general_routed
-                                        .get(&binding)
-                                        .cloned()
-                                        .ok_or_else(|| {
-                                            missing("draft_general_routed_stages", binding)
-                                        })?,
+                                    handles.general_routed.get(&binding).cloned().ok_or_else(
+                                        || missing("draft_general_routed_stages", binding),
+                                    )?,
                                 )
                             }
                             FeedForwardProgramSlot::Parallel(binding) => {
@@ -1777,6 +1859,25 @@ impl AttestedPrograms {
                 })
             })
             .transpose()?;
+        let audio = topology
+            .audio()
+            .map(|audio_plan| {
+                let handles = prepared
+                    .audio
+                    .as_ref()
+                    .ok_or_else(|| missing("audio", "enabled"))?;
+                if let Some(kernel) = audio_plan
+                    .kernels()
+                    .iter()
+                    .find(|kernel| !handles.contains(kernel))
+                {
+                    return Err(missing("audio", format!("{kernel:?}")));
+                }
+                Ok::<_, CatalogFailure>(AttestedAudio {
+                    kernels: handles.clone(),
+                })
+            })
+            .transpose()?;
         let mut copies = Vec::with_capacity(topology.state().copies().len());
         for &element in topology.state().copies() {
             let handle = match element.dtype() {
@@ -1827,6 +1928,7 @@ impl AttestedPrograms {
             target,
             drafter,
             vision,
+            audio,
             state,
             imports: std::cell::RefCell::new(imports),
             notice: prepared.glue.selection_notice.clone(),
@@ -1834,6 +1936,7 @@ impl AttestedPrograms {
             target_readout_graphs: None,
             drafter_graphs: None,
             vision_graphs: None,
+            audio_graphs: None,
             state_graphs: None,
         };
         let admitted = QualificationView::new(
@@ -1857,7 +1960,10 @@ impl AttestedPrograms {
                 match admission {
                     crate::assessment::Priced::Measured(()) => {
                         let admitted = Some(super::SiteAdmission);
-                        bank.site = bank.site.take().map(|site| super::BankSite { admitted, ..site });
+                        bank.site = bank
+                            .site
+                            .take()
+                            .map(|site| super::BankSite { admitted, ..site });
                     }
                     crate::assessment::Priced::Pending(_) => {}
                     crate::assessment::Priced::Unavailable(reason) => {
@@ -2056,10 +2162,7 @@ impl AttestedPrograms {
                     .ok_or_else(|| missing("head", "prepared native graphs"))?,
                 self.drafter.as_ref(),
             ) {
-                (
-                    crate::PreparedDrafterGraphs::Head(graphs),
-                    Some(AttestedDrafter::Head(head)),
-                ) => {
+                (crate::PreparedDrafterGraphs::Head(graphs), Some(AttestedDrafter::Head(head))) => {
                     if head.blocks.len() != 1
                         || resident.depth != 1
                         || definition
@@ -2099,10 +2202,7 @@ impl AttestedPrograms {
                     .map(|program| NativeDrafterProgram::SharedHead(Box::new(program)))
                     .map_err(|error| missing("head", error))
                 }
-                (
-                    crate::PreparedDrafterGraphs::Draft(graphs),
-                    Some(AttestedDrafter::Draft(_)),
-                ) => {
+                (crate::PreparedDrafterGraphs::Draft(graphs), Some(AttestedDrafter::Draft(_))) => {
                     let blocks = definition
                         .draft
                         .as_ref()
@@ -2164,7 +2264,46 @@ impl AttestedPrograms {
         })()
         .map_err(|failure| CatalogError::native(self.backend, failure))
     }
-    pub(crate) fn bind_state(&self, device: &Device) -> crate::programs::native_state::NativeStateProgram {
+    pub(crate) fn bind_audio(
+        &self,
+        charges: &seismic::Charges,
+        resident: crate::ResidentAudio,
+        definition: &magnitude_family_contracts::ModelDefinition,
+    ) -> Result<crate::programs::native_audio::NativeAudioProgram, CatalogError> {
+        (|| -> Result<crate::programs::native_audio::NativeAudioProgram, CatalogFailure> {
+            self.audio
+                .as_ref()
+                .ok_or_else(|| missing("audio", "disabled"))?;
+            let description = definition
+                .audio
+                .as_ref()
+                .ok_or_else(|| missing("audio", "description"))?;
+            if let Some((role, _)) = description
+                .weights()
+                .into_iter()
+                .find(|(role, _)| resident.weights.get(*role).is_err())
+            {
+                return Err(missing("audio", format!("resident {role:?}")));
+            }
+            let graphs = self
+                .audio_graphs
+                .as_ref()
+                .ok_or_else(|| missing("audio", "prepared native graphs"))?
+                .clone()
+                .bind_weights(charges, &resident)
+                .map_err(|error| missing("audio", error))?;
+            Ok(crate::programs::native_audio::NativeAudioProgram::new(
+                graphs,
+                (**description).clone(),
+            ))
+        })()
+        .map_err(|failure| CatalogError::native(self.backend, failure))
+    }
+
+    pub(crate) fn bind_state(
+        &self,
+        device: &Device,
+    ) -> crate::programs::native_state::NativeStateProgram {
         crate::programs::native_state::NativeStateProgram::new(
             self.state_graphs
                 .as_ref()
@@ -2210,11 +2349,25 @@ impl AttestedPrograms {
             *imports = Vec::new();
             return;
         }
-        let head_weights = if reloadable.drafter { load.head().unwrap_or(&[]) } else { &[] };
-        let vision_weights = if reloadable.vision { load.vision().unwrap_or(&[]) } else { &[] };
+        let head_weights = if reloadable.drafter {
+            load.head().unwrap_or(&[])
+        } else {
+            &[]
+        };
+        let vision_weights = if reloadable.vision {
+            load.vision().unwrap_or(&[])
+        } else {
+            &[]
+        };
+        let audio_weights = if reloadable.audio {
+            load.audio().unwrap_or(&[])
+        } else {
+            &[]
+        };
         let needed: std::collections::HashSet<ImportProgramSlot> = head_weights
             .iter()
             .chain(vision_weights.iter())
+            .chain(audio_weights.iter())
             .filter_map(ImportProgramSlot::required_for)
             .collect();
         imports.retain(|(slot, _)| needed.contains(slot));
@@ -2244,9 +2397,7 @@ impl AttestedPrograms {
                 .notice
                 .clone()
                 .ok_or("a table with landing slots without the selection notice")?,
-            import: self
-                .import_entry(plan)
-                .map_err(|error| error.to_string())?,
+            import: self.import_entry(plan).map_err(|error| error.to_string())?,
         }))
     }
 
@@ -2256,7 +2407,10 @@ impl AttestedPrograms {
         &self,
         weight: &crate::WeightPlan,
     ) -> Result<crate::programs::native_import::NativeImportProgram, CatalogError> {
-        Ok(crate::programs::native_import::NativeImportProgram::new(weight.storage_identity(), self.import_entry(weight)?))
+        Ok(crate::programs::native_import::NativeImportProgram::new(
+            weight.storage_identity(),
+            self.import_entry(weight)?,
+        ))
     }
     /// The device storage the prepared programs hold, as charged: their
     /// owner's ([`Self::DEVICE_BYTES`]).
@@ -2301,15 +2455,21 @@ pub struct ReloadableComponents {
     pub drafter: bool,
     /// Vision projector component (`CacheKind::Vision`).
     pub vision: bool,
+    /// Audio encoder component.
+    pub audio: bool,
 }
 
 impl ReloadableComponents {
     /// No reloadable components: all import program slots may be released.
-    pub const NONE: Self = Self { drafter: false, vision: false };
+    pub const NONE: Self = Self {
+        drafter: false,
+        vision: false,
+        audio: false,
+    };
 
     /// Whether any reloadable component requires retaining its import slots.
     pub const fn any(self) -> bool {
-        self.drafter || self.vision
+        self.drafter || self.vision || self.audio
     }
 }
 

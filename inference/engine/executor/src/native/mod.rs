@@ -1,4 +1,5 @@
 mod attestation;
+mod audio;
 mod draft;
 mod glue;
 mod head;
@@ -16,10 +17,11 @@ pub(crate) use attestation::{AttestedImport, AttestedLanding};
 pub use attestation::{AttestedPrograms, ReloadableComponents};
 pub(crate) use attestation::QualificationPeakModel;
 pub(crate) use attestation::{
-    AttestedDraft, AttestedDrafter, AttestedFeedForward, AttestedHead, AttestedHeadBlock,
-    AttestedMixer, AttestedSharedHead, AttestedState, AttestedTarget, AttestedTargetBlock,
-    AttestedVision, OutputScales, output_tails, reads_layer_scale,
+    output_tails, reads_layer_scale, AttestedAudio, AttestedDraft, AttestedDrafter,
+    AttestedFeedForward, AttestedHead, AttestedHeadBlock, AttestedMixer, AttestedSharedHead,
+    AttestedState, AttestedTarget, AttestedTargetBlock, AttestedVision, OutputScales,
 };
+pub(crate) use audio::AudioKernels;
 use draft::DraftKernels;
 pub(crate) use draft::{
     AttestedConvolved, AttestedCorrector, AttestedSelector, ConvolvedGateUpKernels,
@@ -72,12 +74,13 @@ pub use tuning::{
 pub(crate) use vision::VisionKernels;
 
 use crate::{
-    AttentionBinding, ExecutionPath, FeedForwardProgramSlot, ImportProgramSlot, MixerProgramSlot,
-    ProgramPlan, RecurrentBinding, RoutedBinding, SublayerTail, VisionEntry,
+    AttentionBinding, AudioEntry, ExecutionPath, FeedForwardProgramSlot, ImportProgramSlot,
+    MixerProgramSlot, ProgramPlan, RecurrentBinding, RoutedBinding, SublayerTail, VisionEntry,
 };
 use magnitude_kernels::{
     attention_append_k8v4, attention_decode, attention_decode_k8v4, attention_output,
-    attention_prefill, attention_prefill_k8v4, attention_project, conditioning_overlay, copy_rows,
+    attention_prefill, attention_prefill_k8v4, attention_project, audio_conv1d, audio_linear,
+    audio_position, conditioning_overlay, copy_rows,
     dense_expand, dense_output, dense_up, delta_product_chunk, delta_product_project,
     delta_product_project_convolved, delta_product_step, delta_product_step_convolved,
     draft_rows, embedding_rows, feature_copy,

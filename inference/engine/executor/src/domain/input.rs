@@ -20,7 +20,11 @@ impl TokenHistory {
 
     /// Feed `tokens` at `position`: the tokens before it are kept, every
     /// one at or after it replaced.
-    pub(super) fn feed(&mut self, position: usize, tokens: &[crate::TokenId]) -> Result<(), String> {
+    pub(super) fn feed(
+        &mut self,
+        position: usize,
+        tokens: &[crate::TokenId],
+    ) -> Result<(), String> {
         if position > self.0.len() {
             return Err(format!(
                 "a forward at {position} follows {} fed tokens",
@@ -76,12 +80,39 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 Ok((identity.clone(), image))
             })
             .collect::<Result<_, String>>()?;
+        let audios = input
+            .audio()
+            .iter()
+            .map(|(identity, prepared)| {
+                let description = self
+                    .definition
+                    .audio
+                    .as_ref()
+                    .ok_or("prepared input carries audio without an audio definition")?;
+                let encoder_rows = description
+                    .encoder_frames(prepared.valid_frames())
+                    .map_err(|error| error.to_string())?;
+                let output_rows = description
+                    .output_rows(prepared.valid_frames())
+                    .map_err(|error| error.to_string())?;
+                let audio = AudioRef::prepared(
+                    self.domain.id().clone(),
+                    prepared.clone(),
+                    encoder_rows,
+                    output_rows,
+                )
+                .map_err(|error| error.to_string())?;
+                Ok((identity.clone(), audio))
+            })
+            .collect::<Result<_, String>>()?;
         self.requests.insert(
             request,
             RequestEntry {
                 input,
                 images,
+                audios,
                 poisoned: None,
+                audio_retained: false,
                 residency: RequestResidency::Dormant,
             },
         );
@@ -178,8 +209,14 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     .collect::<Vec<_>>();
                 let heads = usize::try_from(hash.heads().map_err(|error| error.to_string())?)
                     .map_err(|_| "an n-gram input's heads exceed the host's")?;
-                let reserve = heads.checked_mul(launch).ok_or("a launch's table rows overflow")?;
-                table.prefetch(request.0, hash.rows_with_media(&preceding, &masked), reserve)
+                let reserve = heads
+                    .checked_mul(launch)
+                    .ok_or("a launch's table rows overflow")?;
+                table.prefetch(
+                    request.0,
+                    hash.rows_with_media(&preceding, &masked),
+                    reserve,
+                )
             })
             .collect()
     }
@@ -197,8 +234,15 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
 
     /// What each stored table's steps read after they were queued, by the
     /// block whose n-gram input reads it (`StoredTable::waits`).
-    pub fn stored_table_waits(&self) -> Result<Vec<(usize, crate::stored_table::TableWaits)>, String> {
-        Ok(self.family.stored_tables()?.into_iter().map(|(block, table)| (block, table.waits())).collect())
+    pub fn stored_table_waits(
+        &self,
+    ) -> Result<Vec<(usize, crate::stored_table::TableWaits)>, String> {
+        Ok(self
+            .family
+            .stored_tables()?
+            .into_iter()
+            .map(|(block, table)| (block, table.waits()))
+            .collect())
     }
 
     /// Record that the target group `operations` feeds its tokens.
@@ -280,14 +324,21 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             .iter()
             .filter(|span| span.start < end && position < span.end)
         {
-            if !entry.images.contains_key(&span.identity) {
-                return Err("prepared input image is absent".into());
-            }
-            let features = resident
-                .image_features
-                .get(&span.identity)
-                .cloned()
-                .ok_or("prepared input image has not been encoded")?;
+            let features = if entry.images.contains_key(&span.identity) {
+                resident
+                    .image_features
+                    .get(&span.identity)
+                    .cloned()
+                    .ok_or("prepared input image has not been encoded")?
+            } else if entry.audios.contains_key(&span.identity) {
+                resident
+                    .audio_features
+                    .get(&span.identity)
+                    .cloned()
+                    .ok_or("prepared input audio has not been encoded")?
+            } else {
+                return Err("prepared input media is absent".into());
+            };
             let start = position.max(span.start);
             let stop = end.min(span.end);
             slices.push(crate::ConditioningSlice {

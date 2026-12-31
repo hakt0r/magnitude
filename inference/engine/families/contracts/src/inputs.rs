@@ -1,6 +1,9 @@
 //! Closed numerical input after family interpretation.
 
-use crate::{ModelDefinition, VisionPositions};
+use crate::{
+    audio_input::{AudioContextMeta, PreparedAudioInput},
+    ModelDefinition, VisionPositions,
+};
 use magnitude_artifacts::{
     media::{DType, PreparedMedia, PreparedTensor},
     InputLayout, PromptCoordinates, TokenId,
@@ -266,6 +269,7 @@ pub struct PreparedModelInput {
     continuation: usize,
     source_boundaries: Vec<usize>,
     vision: BTreeMap<String, PreparedVisionInput>,
+    audio: BTreeMap<String, PreparedAudioInput>,
 }
 
 impl PreparedModelInput {
@@ -296,6 +300,7 @@ impl PreparedModelInput {
             continuation,
             source_boundaries,
             vision: BTreeMap::new(),
+            audio: BTreeMap::new(),
         })
     }
 
@@ -310,6 +315,7 @@ impl PreparedModelInput {
             continuation: 0,
             source_boundaries: vec![0],
             vision: BTreeMap::new(),
+            audio: BTreeMap::new(),
         }
     }
 
@@ -320,6 +326,26 @@ impl PreparedModelInput {
         continuation: usize,
         source_boundaries: Vec<usize>,
         vision: BTreeMap<String, PreparedVisionInput>,
+    ) -> Result<Self, InputPreparationError> {
+        Self::new_with_audio(
+            definition,
+            tokens,
+            coordinates,
+            continuation,
+            source_boundaries,
+            vision,
+            BTreeMap::new(),
+        )
+    }
+
+    pub fn new_with_audio(
+        definition: &ModelDefinition,
+        tokens: TokenPlan,
+        coordinates: Vec<[i32; 3]>,
+        continuation: usize,
+        source_boundaries: Vec<usize>,
+        vision: BTreeMap<String, PreparedVisionInput>,
+        audio: BTreeMap<String, PreparedAudioInput>,
     ) -> Result<Self, InputPreparationError> {
         let (tokens, layout, media_slots) = tokens.into_parts();
         if !media_slots.is_empty() {
@@ -342,8 +368,13 @@ impl PreparedModelInput {
             || source_boundaries
                 .windows(2)
                 .any(|pair| pair[0] > pair[1])
-            || spans.iter().any(|span| !vision.contains_key(&span.identity))
+            || spans.iter().any(|span| {
+                vision.contains_key(&span.identity) == audio.contains_key(&span.identity)
+            })
             || vision
+                .keys()
+                .any(|identity| !spans.iter().any(|span| span.identity == *identity))
+            || audio
                 .keys()
                 .any(|identity| !spans.iter().any(|span| span.identity == *identity))
         {
@@ -351,14 +382,30 @@ impl PreparedModelInput {
         }
         if let Some(description) = &definition.vision {
             if spans.iter().any(|span| {
-                description
-                    .output_rows(vision[&span.identity].grid())
-                    .map(|rows| rows != span.end - span.start)
-                    .unwrap_or(true)
+                vision.get(&span.identity).is_some_and(|image| {
+                    description
+                        .output_rows(image.grid())
+                        .map(|rows| rows != span.end - span.start)
+                        .unwrap_or(true)
+                })
             }) {
                 return Err(InputPreparationError::InputAlignment);
             }
         } else if !vision.is_empty() {
+            return Err(InputPreparationError::UnsupportedMedia);
+        }
+        if let Some(description) = &definition.audio {
+            if spans.iter().any(|span| {
+                audio.get(&span.identity).is_some_and(|clip| {
+                    description
+                        .output_rows(clip.valid_frames())
+                        .map(|rows| rows != span.end - span.start)
+                        .unwrap_or(true)
+                })
+            }) {
+                return Err(InputPreparationError::InputAlignment);
+            }
+        } else if !audio.is_empty() {
             return Err(InputPreparationError::UnsupportedMedia);
         }
         Ok(Self {
@@ -368,6 +415,7 @@ impl PreparedModelInput {
             continuation,
             source_boundaries,
             vision,
+            audio,
         })
     }
 
@@ -399,6 +447,11 @@ impl PreparedModelInput {
         &self.vision
     }
 
+    /// The distinct audio clips, keyed by the identity their spans name.
+    pub fn audio(&self) -> &BTreeMap<String, PreparedAudioInput> {
+        &self.audio
+    }
+
     /// The prepared row index at source prompt token boundary `position`,
     /// recorded directly by the expanding [`ModelInputAdapter`].
     pub fn prompt_position_row(&self, position: usize) -> Option<usize> {
@@ -412,8 +465,16 @@ impl PreparedModelInput {
     /// Re-establish every construction invariant against `definition`. A
     /// value decoded from another process is accepted only through this.
     pub fn validated(self, definition: &ModelDefinition) -> Result<Self, InputPreparationError> {
-        let vision = self
-            .vision
+        let Self {
+            tokens,
+            layout,
+            coordinates,
+            continuation,
+            source_boundaries,
+            vision,
+            audio,
+        } = self;
+        let vision = vision
             .into_iter()
             .map(|(identity, image)| {
                 let VisionSpatialControls {
@@ -436,13 +497,33 @@ impl PreparedModelInput {
                 Ok((identity, image))
             })
             .collect::<Result<_, InputPreparationError>>()?;
-        Self::new(
+        let audio = audio
+            .into_iter()
+            .map(|(identity, clip)| {
+                let AudioContextMeta {
+                    prefix_frames,
+                    suffix_frames,
+                    window_frames,
+                } = clip.streaming;
+                let streaming = AudioContextMeta::new(prefix_frames, suffix_frames, window_frames)?;
+                let clip = PreparedAudioInput::new(
+                    definition,
+                    clip.mel,
+                    clip.valid_frames,
+                    clip.position_offset,
+                    streaming,
+                )?;
+                Ok((identity, clip))
+            })
+            .collect::<Result<_, InputPreparationError>>()?;
+        Self::new_with_audio(
             definition,
-            TokenPlan::new(self.tokens, self.layout)?,
-            self.coordinates,
-            self.continuation,
-            self.source_boundaries,
+            TokenPlan::new(tokens, layout)?,
+            coordinates,
+            continuation,
+            source_boundaries,
             vision,
+            audio,
         )
     }
 
@@ -491,6 +572,7 @@ pub enum InputPreparationError {
     TokenDomain,
     InputAlignment,
     VisionGeometry,
+    AudioGeometry,
     UnsupportedMedia,
 }
 
@@ -500,6 +582,7 @@ impl fmt::Display for InputPreparationError {
             Self::TokenDomain => formatter.write_str("tokens exceed the model input domain"),
             Self::InputAlignment => formatter.write_str("model input fields are misaligned"),
             Self::VisionGeometry => formatter.write_str("model vision controls are invalid"),
+            Self::AudioGeometry => formatter.write_str("model audio controls are invalid"),
             Self::UnsupportedMedia => formatter.write_str("model does not support this media"),
         }
     }

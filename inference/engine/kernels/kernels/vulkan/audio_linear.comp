@@ -1,0 +1,100 @@
+// audio_linear: one 64 x 64 GEMM tile of y = x . transpose(weight) per
+// workgroup of 256 invocations, each owning a 4 x 4 output sub-tile.
+// Staging: the A tile [64 rows, 16 k] and the weight tile [16 k, 64 columns]
+// in F32 shared memory, stepped over K by 16; every output is the same
+// ascending-K chain of `fma(x, w, sum)` as the portable body.
+#include "lib/vision/vision.glsl"
+
+#define X_KIND ELEMENT_OF(SEISMIC_X)
+#define WEIGHT_KIND ELEMENT_OF(SEISMIC_WEIGHT)
+#define BIAS_KIND ELEMENT_OF(SEISMIC_BIAS)
+
+#define AL_TILE_M 64u
+#define AL_TILE_N 64u
+#define AL_TILE_K 16u
+// Shared tile words: A [64 rows, 16 k] at 0, W [16 k, 64 columns]
+// row-stride AL_W_STRIDE at AL_A_WORDS.
+#define AL_A_WORDS (AL_TILE_M * AL_TILE_K)
+#define AL_W_STRIDE 65u
+#define AL_W_WORDS (AL_TILE_K * AL_W_STRIDE)
+
+void audio_linear() {
+    const uint thread = SEISMIC_THREAD;
+    const uint tx = thread % 16u;
+    const uint ty = thread / 16u;
+    const uint64_t n = SEISMIC_DIM_N;
+    const uint64_t k = SEISMIC_DIM_K;
+    const uint64_t rows = SEISMIC_DIM_M;
+    const uint64_t row0 = uint64_t(gl_WorkGroupID.y) * AL_TILE_M;
+    const uint64_t col0 = uint64_t(gl_WorkGroupID.x) * AL_TILE_N;
+    const uint64_t x_base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+    const uint64_t weight_base = SEISMIC_PTR(SEISMIC_BUFFER_WEIGHT);
+
+    float acc[4][4];
+    [[unroll]] for (uint i = 0u; i < 4u; ++i)
+        [[unroll]] for (uint j = 0u; j < 4u; ++j)
+            acc[i][j] = 0.0;
+
+    for (uint64_t k0 = 0ul; k0 < k; k0 += AL_TILE_K) {
+        // 256 invocations load 256 elements per pass: 16 rows x 16 k of A,
+        // 16 columns x 16 k of the weight.
+        [[unroll]] for (uint pass = 0u; pass < 4u; ++pass) {
+            const uint index = thread + pass * 256u;
+            const uint local = index >> 4u;
+            const uint kk = index & 15u;
+            const uint64_t source = k0 + uint64_t(kk);
+            float a = 0.0;
+            const uint64_t row = row0 + uint64_t(local);
+            if (row < rows && source < k) {
+                a = element_at(X_KIND, x_base,
+                    row * SEISMIC_X_STRIDE_0 + source * SEISMIC_X_STRIDE_1);
+            }
+            seismic_shared_f32[local * AL_TILE_K + kk] = a;
+            float w = 0.0;
+            const uint64_t column = col0 + uint64_t(local);
+            if (column < n && source < k) {
+                w = element_at(WEIGHT_KIND, weight_base,
+                    column * SEISMIC_WEIGHT_STRIDE_0 + source * SEISMIC_WEIGHT_STRIDE_1);
+            }
+            seismic_shared_f32[AL_A_WORDS + kk * AL_W_STRIDE + local] = w;
+        }
+        barrier();
+        [[unroll]] for (uint kk = 0u; kk < AL_TILE_K; ++kk) {
+            float av[4];
+            float wv[4];
+            [[unroll]] for (uint i = 0u; i < 4u; ++i)
+                av[i] = seismic_shared_f32[(ty + i * 16u) * AL_TILE_K + kk];
+            [[unroll]] for (uint j = 0u; j < 4u; ++j)
+                wv[j] = seismic_shared_f32[AL_A_WORDS + kk * AL_W_STRIDE + tx + j * 16u];
+            [[unroll]] for (uint i = 0u; i < 4u; ++i)
+                [[unroll]] for (uint j = 0u; j < 4u; ++j)
+                    acc[i][j] = fma(av[i], wv[j], acc[i][j]);
+        }
+        barrier();
+    }
+
+    const int activation = int(SEISMIC_PARAM_ACTIVATION);
+    const uint64_t bias_base = SEISMIC_PTR(SEISMIC_BUFFER_BIAS);
+    const uint64_t residual_base = SEISMIC_PTR(SEISMIC_BUFFER_RESIDUAL);
+    [[unroll]] for (uint i = 0u; i < 4u; ++i) {
+        const uint64_t row = row0 + uint64_t(ty + i * 16u);
+        [[unroll]] for (uint j = 0u; j < 4u; ++j) {
+            const uint64_t column = col0 + uint64_t(tx + j * 16u);
+            if (row >= rows || column >= n)
+                continue;
+            float sum = acc[i][j];
+            if (SEISMIC_DIM_NB == 1)
+                sum += element_at(BIAS_KIND, bias_base,
+                    column * SEISMIC_BIAS_STRIDE_1);
+            if (activation != 0)
+                sum = vision_activate(activation, sum);
+            if (SEISMIC_DIM_NR == 1) {
+                sum = element_f32_at(residual_base
+                    + (row * SEISMIC_RESIDUAL_STRIDE_1 + column * SEISMIC_RESIDUAL_STRIDE_2) * 4ul)
+                    + sum;
+            }
+            out_put(SEISMIC_RESULT_0_OUT,
+                row * SEISMIC_RESULT_0_STRIDE_0 + column * SEISMIC_RESULT_0_STRIDE_1, sum);
+        }
+    }
+}

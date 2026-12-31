@@ -94,6 +94,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         entry
             .images
             .keys()
+            .chain(entry.audios.keys())
             .any(|identity| matches!(classify_image_resume(entry, identity, position, from), ImageResume::NeedsEncode))
     }
 
@@ -121,6 +122,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             request.0
         );
         let needs_vision = !entry.images.is_empty();
+        let needs_audio = !entry.audios.is_empty();
         // Conclude any queued speculative successor before reserving or
         // reclaiming memory: `open_state_at` holds `Unchained<'_>` (no active
         // chain), and leaving a `Queue::Successor` un-orphaned across a
@@ -146,7 +148,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             // restoring kept optional-component reserves so admission never
             // double-counts resident prefix KV slabs as brand-new free room.
             changes.change(|keeping| -> Result<Vec<Operation>, DomainError> {
-                self.keep_components(&keeping, needs_vision);
+                self.keep_components(&keeping, needs_vision, needs_audio);
                 let claiming = keeping.claims();
                 let prefix_transfer = {
                     let ledger = self.resources.ledgers().device();
@@ -186,9 +188,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     .then(|| state.boundary.clone())
                     .flatten();
                 let tokens = input::TokenHistory::starting(&state.tokens[..resume_pos]);
-                let (image_features, encodes) = {
+                let (image_features, audio_features, encodes) = {
                     let entry = self.requests.get(&request).expect("request checked above");
                     let mut image_features = BTreeMap::new();
+                    let mut audio_features = BTreeMap::new();
                     let mut encodes = Vec::new();
                     for (identity, image) in &entry.images {
                         match classify_image_resume(entry, identity, position, from) {
@@ -204,7 +207,21 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                             }
                         }
                     }
-                    (image_features, encodes)
+                    for (identity, audio) in &entry.audios {
+                        match classify_image_resume(entry, identity, position, from) {
+                            ImageResume::AlreadyConsumed => {}
+                            ImageResume::ReuseFeatures(features) => {
+                                audio_features.insert(identity.clone(), features);
+                            }
+                            ImageResume::NeedsEncode => {
+                                encodes.push(Operation::EncodeAudio {
+                                    request,
+                                    audio: audio.clone(),
+                                });
+                            }
+                        }
+                    }
+                    (image_features, audio_features, encodes)
                 };
                 let graph_replays_at_open = self.graph_replays();
                 let graph_record_seconds_at_open = self.domain.device().graph_record_seconds();
@@ -222,6 +239,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     graph_record_seconds_at_open,
                     idle_class_rebuilds_at_open,
                     image_features,
+                    audio_features,
                     verifying: false,
                     publishing: false,
                 });
@@ -232,7 +250,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         } else {
             let mut reservation = changes
                 .change(|keeping| {
-                    self.keep_components(&keeping, needs_vision);
+                    self.keep_components(&keeping, needs_vision, needs_audio);
                     let claiming = keeping.claims();
                     match self.resources.ledgers().device().reserve(&claiming, &self.request_slot, request, reserved) {
                         Ok(reservation) => {
@@ -258,9 +276,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             };
             let position = target.position();
             reservation.grow(position as u64);
-            let (image_features, encodes) = {
+            let (image_features, audio_features, encodes) = {
                 let entry = self.requests.get(&request).expect("request checked above");
                 let mut image_features = BTreeMap::new();
+                let mut audio_features = BTreeMap::new();
                 let mut encodes = Vec::new();
                 for (identity, image) in &entry.images {
                     match classify_image_resume(entry, identity, position, None) {
@@ -276,7 +295,21 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                         }
                     }
                 }
-                (image_features, encodes)
+                for (identity, audio) in &entry.audios {
+                    match classify_image_resume(entry, identity, position, None) {
+                        ImageResume::AlreadyConsumed => {}
+                        ImageResume::ReuseFeatures(features) => {
+                            audio_features.insert(identity.clone(), features);
+                        }
+                        ImageResume::NeedsEncode => {
+                            encodes.push(Operation::EncodeAudio {
+                                request,
+                                audio: audio.clone(),
+                            });
+                        }
+                    }
+                }
+                (image_features, audio_features, encodes)
             };
             let graph_replays_at_open = self.graph_replays();
             let graph_record_seconds_at_open = self.domain.device().graph_record_seconds();
@@ -295,6 +328,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     graph_record_seconds_at_open,
                     idle_class_rebuilds_at_open,
                     image_features,
+                    audio_features,
                     verifying: false,
                     publishing: false,
                 });
@@ -422,8 +456,9 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 let features = resident
                     .image_features
                     .get(&span.identity)
+                    .or_else(|| resident.audio_features.get(&span.identity))
                     .cloned()
-                    .ok_or("resident rows condition on an unencoded image")?;
+                    .ok_or("resident rows condition on an unencoded clip")?;
                 Ok((span.identity.clone(), features))
             })
             .collect::<Result<_, String>>()?;

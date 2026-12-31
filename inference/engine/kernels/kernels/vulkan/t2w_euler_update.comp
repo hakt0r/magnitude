@@ -1,0 +1,25 @@
+// t2w_euler_update: one invocation per (column, row).
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+
+void t2w_euler_update() {
+    const uint64_t row = gl_WorkGroupID.y;
+    const uint64_t columns = SEISMIC_DIM_C;
+    const uint64_t col = uint64_t(gl_WorkGroupID.x) * uint64_t(gl_WorkGroupSize.x)
+        + uint64_t(gl_LocalInvocationIndex);
+    if (col >= columns)
+        return;
+    const float dt = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_STATE) + 4ul);
+    const float cfg = element_word_f32(SEISMIC_PARAM_CFG);
+    const uint64_t x_base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+    const float x = element_f32_at(x_base
+        + (row * SEISMIC_X_STRIDE_0 + col * SEISMIC_X_STRIDE_1) * 4ul);
+    const float first = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_FIRST)
+        + (row * SEISMIC_FIRST_STRIDE_0 + col * SEISMIC_FIRST_STRIDE_1) * 4ul);
+    const float second = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_SECOND)
+        + (row * SEISMIC_SECOND_STRIDE_0 + col * SEISMIC_SECOND_STRIDE_1) * 4ul);
+    const float delta = (1.0 + cfg) * first - cfg * second;
+    out_put(SEISMIC_RESULT_0_OUT,
+        row * SEISMIC_RESULT_0_STRIDE_0 + col * SEISMIC_RESULT_0_STRIDE_1,
+        seismic_fma_rn(dt, delta, x));
+}

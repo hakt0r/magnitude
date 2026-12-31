@@ -1,0 +1,123 @@
+// t2w_conv_cached: one 16 x 32 output tile per workgroup of 128 invocations
+// (2 x 2 outputs each), reading the left-causal history from the selected
+// ping-pong cache slot. The K' = C * K taps are staged as F32 shared tiles
+// (A [16 rows, 16 k], weight [16 k, 32 columns]) and summed in the portable
+// body's channel-then-tap ascending order.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+
+#define T2W_TC_TILE_M 16u
+#define T2W_TC_TILE_N 32u
+#define T2W_TC_TILE_K 16u
+#define T2W_TC_A_WORDS (T2W_TC_TILE_M * T2W_TC_TILE_K)
+#define T2W_TC_W_STRIDE 33u
+#define T2W_TC_W_WORDS (T2W_TC_TILE_K * T2W_TC_W_STRIDE)
+
+void t2w_conv_cached() {
+    const uint thread = SEISMIC_THREAD;
+    const uint tx = thread % 16u;
+    const uint ty = thread / 16u;
+    const uint64_t rows = SEISMIC_DIM_T;
+    const uint64_t outputs = SEISMIC_DIM_O;
+    const uint64_t channels = SEISMIC_DIM_C;
+    const uint kcount = uint(SEISMIC_DIM_K);
+    const uint64_t p = SEISMIC_DIM_P;
+    const uint64_t spread = uint64_t(max(int(SEISMIC_PARAM_DILATION), 1));
+    const uint64_t geometry = SEISMIC_PTR(SEISMIC_BUFFER_GEOMETRY);
+    const uint64_t parity = uint64_t(min(max(element_i32_at(geometry), 0), 1));
+    const uint64_t step = uint64_t(min(max(element_i32_at(geometry + 4ul), 0),
+        int(SEISMIC_DIM_NS) - 1));
+    const uint64_t branch = uint64_t(min(max(element_i32_at(geometry + 12ul * 4ul), 0),
+        int(SEISMIC_DIM_NB) - 1));
+    const uint64_t layer = uint64_t(min(max(int(SEISMIC_PARAM_LAYER), 0),
+        int(SEISMIC_DIM_NL) - 1));
+    const uint64_t row0 = uint64_t(gl_WorkGroupID.y) * T2W_TC_TILE_M;
+    const uint64_t col0 = uint64_t(gl_WorkGroupID.x) * T2W_TC_TILE_N;
+    const uint64_t x_base = SEISMIC_PTR(SEISMIC_BUFFER_X);
+    const uint64_t w_base = SEISMIC_PTR(SEISMIC_BUFFER_WEIGHT);
+    const uint64_t c_base = SEISMIC_PTR(SEISMIC_BUFFER_CACHE);
+    const uint64_t bias_base = SEISMIC_PTR(SEISMIC_BUFFER_BIAS);
+    const uint64_t cache_base = branch * SEISMIC_CACHE_STRIDE_0
+        + step * SEISMIC_CACHE_STRIDE_1 + layer * SEISMIC_CACHE_STRIDE_2
+        + parity * SEISMIC_CACHE_STRIDE_3;
+    const uint64_t total = channels * uint64_t(kcount);
+
+    float acc[2][2];
+    [[unroll]] for (uint i = 0u; i < 2u; ++i)
+        [[unroll]] for (uint j = 0u; j < 2u; ++j) {
+            const uint64_t col = col0 + uint64_t(tx + j * 16u);
+            acc[i][j] = col < outputs
+                ? element_f32_at(bias_base + col * SEISMIC_BIAS_STRIDE_0 * 4ul)
+                : 0.0;
+        }
+
+    for (uint64_t k0 = 0ul; k0 < total; k0 += T2W_TC_TILE_K) {
+        // 128 invocations: 2 passes of A (16 rows x 16 k), 4 of W (32 cols x 16 k).
+        [[unroll]] for (uint pass = 0u; pass < 2u; ++pass) {
+            const uint index = thread + pass * 128u;
+            const uint local = index >> 4u;
+            const uint kk = index & 15u;
+            const uint64_t source = k0 + uint64_t(kk);
+            float value = 0.0;
+            const uint64_t row = row0 + uint64_t(local);
+            if (row < rows && source < total) {
+                const uint folded = uint(source) / kcount;
+                const uint64_t channel = uint64_t(folded);
+                const uint64_t tap = source - channel * uint64_t(kcount);
+                const uint64_t at = row + tap * spread;
+                if (at < p) {
+                    value = element_f32_at(c_base
+                        + (cache_base + at * SEISMIC_CACHE_STRIDE_4
+                            + channel * SEISMIC_CACHE_STRIDE_5) * 4ul);
+                } else {
+                    const uint64_t point = min(at - p, rows - 1ul);
+                    value = element_f32_at(x_base
+                        + (point * SEISMIC_X_STRIDE_0 + channel * SEISMIC_X_STRIDE_1) * 4ul);
+                }
+            }
+            seismic_shared_f32[local * T2W_TC_TILE_K + kk] = value;
+        }
+        [[unroll]] for (uint pass = 0u; pass < 4u; ++pass) {
+            const uint index = thread + pass * 128u;
+            const uint local = index >> 4u;
+            const uint kk = index & 15u;
+            const uint64_t source = k0 + uint64_t(kk);
+            const uint64_t column = col0 + uint64_t(local);
+            float w = 0.0;
+            if (column < outputs && source < total) {
+                const uint folded = uint(source) / kcount;
+                const uint64_t channel = uint64_t(folded);
+                const uint64_t tap = source - channel * uint64_t(kcount);
+                w = element_f32_at(w_base
+                    + (column * SEISMIC_WEIGHT_STRIDE_0 + channel * SEISMIC_WEIGHT_STRIDE_1
+                        + tap * SEISMIC_WEIGHT_STRIDE_2) * 4ul);
+            }
+            seismic_shared_f32[T2W_TC_A_WORDS + kk * T2W_TC_W_STRIDE + local] = w;
+        }
+        barrier();
+        [[unroll]] for (uint kk = 0u; kk < T2W_TC_TILE_K; ++kk) {
+            float av[2];
+            float wv[2];
+            [[unroll]] for (uint i = 0u; i < 2u; ++i)
+                av[i] = seismic_shared_f32[(ty + i * 8u) * T2W_TC_TILE_K + kk];
+            [[unroll]] for (uint j = 0u; j < 2u; ++j)
+                wv[j] = seismic_shared_f32[T2W_TC_A_WORDS + kk * T2W_TC_W_STRIDE + tx + j * 16u];
+            [[unroll]] for (uint i = 0u; i < 2u; ++i)
+                [[unroll]] for (uint j = 0u; j < 2u; ++j)
+                    acc[i][j] = seismic_fma_rn(av[i], wv[j], acc[i][j]);
+        }
+        barrier();
+    }
+
+    [[unroll]] for (uint i = 0u; i < 2u; ++i) {
+        const uint64_t row = row0 + uint64_t(ty + i * 8u);
+        [[unroll]] for (uint j = 0u; j < 2u; ++j) {
+            const uint64_t column = col0 + uint64_t(tx + j * 16u);
+            if (row < rows && column < outputs) {
+                out_put(SEISMIC_RESULT_0_OUT,
+                    row * SEISMIC_RESULT_0_STRIDE_0 + column * SEISMIC_RESULT_0_STRIDE_1,
+                    acc[i][j]);
+            }
+        }
+    }
+}

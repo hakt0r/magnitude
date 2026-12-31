@@ -1,0 +1,32 @@
+// t2w_phase: one invocation per harmonic; its fractional phase accumulates
+// across the frame sequence.
+#include <seismic/element.glsl>
+#include "lib/core/precise.glsl"
+#include "lib/core/rotary.glsl"
+
+void t2w_phase() {
+    const uint64_t k = gl_WorkGroupID.x;
+    const uint64_t frames = SEISMIC_DIM_T;
+    const float harmonic = float(k + 1ul);
+    const float start = element_f32_at(SEISMIC_PTR(SEISMIC_BUFFER_PHASE)
+        + (k * SEISMIC_PHASE_STRIDE_0) * 4ul);
+    const uint64_t f0_base = SEISMIC_PTR(SEISMIC_BUFFER_F0);
+    float running = 0.0;
+    float last = start;
+    for (uint64_t frame = 0ul; frame < frames; ++frame) {
+        const float raw = element_f32_at(f0_base + frame * SEISMIC_F0_STRIDE_0 * 4ul) * harmonic / 24000.0;
+        const float inc = raw - float(int(raw));
+        running += inc;
+        const float cycles = running * 480.0 + start;
+        const float frac = cycles - float(int(cycles));
+        float ignored;
+        const float sine = rotary_sincos(frac * 6.2831855, ignored);
+        out_put(SEISMIC_RESULT_0_OUT,
+            frame * SEISMIC_RESULT_0_STRIDE_0 + k * SEISMIC_RESULT_0_STRIDE_1, sine);
+        last = cycles;
+    }
+    const float final_phase = last - float(int(last));
+    const uint64_t next_row = k * SEISMIC_RESULT_1_STRIDE_0;
+    out_put(SEISMIC_RESULT_1_OUT, next_row, final_phase);
+    out_put(SEISMIC_RESULT_1_OUT, next_row + SEISMIC_RESULT_1_STRIDE_1, 0.0);
+}

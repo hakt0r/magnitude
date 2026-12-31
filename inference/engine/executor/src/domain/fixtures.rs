@@ -70,7 +70,12 @@ impl Press {
     /// Bytes currently held by this synthetic other program on top of the
     /// fixture's baseline host snapshot.
     pub fn held(&self) -> u64 {
-        self.pressed.holds.borrow().get(&self.store).copied().unwrap_or(0)
+        self.pressed
+            .holds
+            .borrow()
+            .get(&self.store)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Hold `bytes` of the store from now, in place of what it held.
@@ -88,8 +93,13 @@ impl Press {
 
 /// A hold on the store of `domain`'s device storage ([`Press`]).
 pub fn press(domain: &ExecutorDomain<TestFamily>) -> Press {
-    let store = domain.store_of(seismic::Contract::DeviceOnly).expect("the device's storage lies in a store");
-    Press { store, pressed: domain.family.pressed.clone() }
+    let store = domain
+        .store_of(seismic::Contract::DeviceOnly)
+        .expect("the device's storage lies in a store");
+    Press {
+        store,
+        pressed: domain.family.pressed.clone(),
+    }
 }
 
 /// The time a fixture's reader reads memory at (`StatusReading::now`): the
@@ -145,15 +155,30 @@ pub fn clock(domain: &ExecutorDomain<TestFamily>) -> TestClock {
 }
 
 impl StillHost {
-    fn of(catalog: seismic::Devices, device: &seismic::Device, pressed: Pressed, clock: TestClock) -> Self {
+    fn of(
+        catalog: seismic::Devices,
+        device: &seismic::Device,
+        pressed: Pressed,
+        clock: TestClock,
+    ) -> Self {
         let first_grant = device.reconcile_driver_memory();
         let mut first = catalog.device_status(device);
         // Normalize host RAM to a quiet, lag-free machine state so deterministic
         // fixture tests never inherit transient live-machine swap/pressure or
         // unmonitored-Linux withheld clean_cache splitting usable supply.
         let monitored = first.sample.host.harm.is_some() || first.sample.host.pressure.is_some();
-        let usable = first.sample.host.supply.free_beyond_target.max(0).unsigned_abs()
-            + if monitored { first.sample.host.supply.clean_cache } else { 0 };
+        let usable = first
+            .sample
+            .host
+            .supply
+            .free_beyond_target
+            .max(0)
+            .unsigned_abs()
+            + if monitored {
+                first.sample.host.supply.clean_cache
+            } else {
+                0
+            };
         first.sample.host.supply = seismic::Supply {
             free_beyond_target: i64::try_from(usable).expect("host RAM's bytes fit i64"),
             clean_cache: 0,
@@ -194,24 +219,52 @@ impl StillHost {
     /// What the fixture moved of `store` since the first reading: what its
     /// ledger there allocated, and what another program holds of it now.
     fn taken(&self, store: seismic::StoreId) -> u64 {
-        let identity = self.topology.store_identity(store).expect("a read store belongs to its topology");
-        let own = self.ledgers.get().and_then(|ledgers| ledgers.keeping(&identity)).map_or(0, |ledger| ledger.estimate().allocated());
-        own + self.pressed.holds.borrow().get(&store).copied().unwrap_or(0)
+        let identity = self
+            .topology
+            .store_identity(store)
+            .expect("a read store belongs to its topology");
+        let own = self
+            .ledgers
+            .get()
+            .and_then(|ledgers| ledgers.keeping(&identity))
+            .map_or(0, |ledger| ledger.estimate().allocated());
+        own + self
+            .pressed
+            .holds
+            .borrow()
+            .get(&store)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Of what the fixture moved of `store`, what the OS's wire count shows:
     /// what its ledger there wires, and what another program holds of it now.
     fn taken_wired(&self, store: seismic::StoreId) -> u64 {
-        let identity = self.topology.store_identity(store).expect("a read store belongs to its topology");
-        let own = self.ledgers.get().and_then(|ledgers| ledgers.keeping(&identity)).map_or(0, |ledger| ledger.wired());
-        own + self.pressed.holds.borrow().get(&store).copied().unwrap_or(0)
+        let identity = self
+            .topology
+            .store_identity(store)
+            .expect("a read store belongs to its topology");
+        let own = self
+            .ledgers
+            .get()
+            .and_then(|ledgers| ledgers.keeping(&identity))
+            .map_or(0, |ledger| ledger.wired());
+        own + self
+            .pressed
+            .holds
+            .borrow()
+            .get(&store)
+            .copied()
+            .unwrap_or(0)
     }
-
 }
 
 impl StatusReading for StillHost {
     fn status(&self, _: &seismic::Device) -> seismic::Status {
-        let seismic::Status { mut sample, mut runtime } = self.first.clone();
+        let seismic::Status {
+            mut sample,
+            mut runtime,
+        } = self.first.clone();
         let stamp = self.clock.now();
         sample.host.at = stamp;
         sample.host.counted.at = stamp;
@@ -226,7 +279,11 @@ impl StatusReading for StillHost {
         }
         for (path, grant) in sample.grants.iter_mut().chain(runtime.grants.iter_mut()) {
             if let Ok(grant) = grant {
-                let store = self.topology.access_path(*path).expect("a read grant's path belongs to its topology").store();
+                let store = self
+                    .topology
+                    .access_path(*path)
+                    .expect("a read grant's path belongs to its topology")
+                    .store();
                 grant.value = grant.value.saturating_sub(self.taken(store));
             }
         }
@@ -342,7 +399,13 @@ pub fn fixture_on(
     head: bool,
     device_request: platform::DeviceRequest,
 ) -> Fixture {
-    fixture_of(tiny_definition(), limits(2, 1, lookahead), control, head, device_request)
+    fixture_of(
+        tiny_definition(),
+        limits(2, 1, lookahead),
+        control,
+        head,
+        device_request,
+    )
 }
 
 /// Launches of up to `rows` rows, in chains of up to `chain_capacity`
@@ -375,7 +438,15 @@ pub fn fixture_of(
     device_request: platform::DeviceRequest,
 ) -> Fixture {
     let manifest = tiny_manifest(&definition);
-    fixture_over(definition, manifest, limits, PlannedMethod::Plain, control, head, device_request)
+    fixture_over(
+        definition,
+        manifest,
+        limits,
+        PlannedMethod::Plain,
+        control,
+        head,
+        device_request,
+    )
 }
 
 /// [`fixture_of`] over `manifest`'s stored weights, planned for `method`. A
@@ -391,7 +462,16 @@ pub fn fixture_over(
     head: bool,
     device_request: platform::DeviceRequest,
 ) -> Fixture {
-    fixture_over_with_state_block_granules(definition, manifest, limits, method, control, head, device_request, 1)
+    fixture_over_with_state_block_granules(
+        definition,
+        manifest,
+        limits,
+        method,
+        control,
+        head,
+        device_request,
+        1,
+    )
 }
 
 /// Request the CPU backend without exposing `seismic::BackendName` across the
@@ -538,13 +618,7 @@ pub fn banked_dspark_fixture(limits: ResourceLimits, proposals: u8) -> Fixture {
         proposals,
         widths: crate::DraftWidths::Adaptive,
     };
-    plan_only_fixture(
-        definition,
-        manifest,
-        limits,
-        method,
-        Some(32),
-    )
+    plan_only_fixture(definition, manifest, limits, method, Some(32))
 }
 
 fn attach_draft_manifest(
@@ -567,7 +641,10 @@ fn attach_draft_manifest(
                 );
             let elements: u64 = descriptor.shape.iter().product();
             let (encoding, nbytes) = if is_expert {
-                (magnitude_artifacts::gguf::Encoding::Q4_0, (elements / 32) * 18)
+                (
+                    magnitude_artifacts::gguf::Encoding::Q4_0,
+                    (elements / 32) * 18,
+                )
             } else {
                 (magnitude_artifacts::gguf::Encoding::F16, elements * 2)
             };
@@ -634,13 +711,7 @@ pub fn unbanked_dflash_fixture(limits: ResourceLimits, proposals: u8) -> Fixture
         proposals,
         widths: crate::DraftWidths::Adaptive,
     };
-    plan_only_fixture(
-        definition,
-        manifest,
-        limits,
-        method,
-        None,
-    )
+    plan_only_fixture(definition, manifest, limits, method, None)
 }
 
 /// An embedded causal MTP head fixture whose routed `HeadSublayer` streams
@@ -668,13 +739,7 @@ pub fn banked_mtp_fixture(limits: ResourceLimits, proposals: u8) -> Fixture {
         sampled_proposals: proposals,
         widths: crate::DraftWidths::Adaptive,
     };
-    plan_only_fixture(
-        definition,
-        manifest,
-        limits,
-        method,
-        Some(32),
-    )
+    plan_only_fixture(definition, manifest, limits, method, Some(32))
 }
 
 /// Fast sub-second multi-layer routed-MoE fixture carrying a real
@@ -816,8 +881,9 @@ fn plan_only_fixture_with_bank(
     let device_request = platform::DeviceRequest::Backend(seismic::BackendName::Cpu);
     let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
     let release = platform::ReleaseRate::of_machine(None);
-    let selected = platform::select_device(&catalog, ExecutionPath::Native, device_request, &release)
-        .unwrap_or_else(|error| panic!("{device_request} selects a device: {error}"));
+    let selected =
+        platform::select_device(&catalog, ExecutionPath::Native, device_request, &release)
+            .unwrap_or_else(|error| panic!("{device_request} selects a device: {error}"));
     let device = Rc::new(
         crate::test_support::open(&catalog, catalog.resolve(selected.info.selector()).unwrap())
             .unwrap_or_else(|error| panic!("the selected device opens: {error}")),
@@ -886,7 +952,12 @@ fn plan_only_fixture_with_bank(
         )
         .unwrap();
     let target_readout_graphs = programs
-        .prepare_target_readout_graphs(&device, base_draft.load(), &base_definition.decoder, base_limits)
+        .prepare_target_readout_graphs(
+            &device,
+            base_draft.load(),
+            &base_definition.decoder,
+            base_limits,
+        )
         .unwrap();
     programs
         .prepare_auxiliary_graphs(
@@ -904,6 +975,7 @@ fn plan_only_fixture_with_bank(
         &target_graphs,
         &target_readout_graphs,
         programs.drafter_graphs(),
+        None,
         None,
         programs.state_graphs().unwrap(),
     )
@@ -977,9 +1049,17 @@ fn plan_only_fixture_with_bank(
     let execution = Rc::new(draft.admit(resources_plan).unwrap());
     let id = ResourceDomainId::new("controlled-target-domain").unwrap();
     let (pressed, clock) = (Pressed::default(), TestClock::new());
-    let reading = Rc::new(StillHost::of(catalog, &device, pressed.clone(), clock.clone()));
+    let reading = Rc::new(StillHost::of(
+        catalog,
+        &device,
+        pressed.clone(),
+        clock.clone(),
+    ));
     let ledgers = fixture_ledgers_at(&device, &execution, &*reading, &clock);
-    assert!(reading.ledgers.set(ledgers.clone()).is_ok(), "a fixture opens its ledgers once");
+    assert!(
+        reading.ledgers.set(ledgers.clone()).is_ok(),
+        "a fixture opens its ledgers once"
+    );
     let mut recorded = crate::memory::ledger::Recorded::default();
     let target_plan = execution.resources().target_state();
     let (pool, recurrent_pool) = ledgers
@@ -997,19 +1077,27 @@ fn plan_only_fixture_with_bank(
     };
     let scratch = execution.resources().scratch_demand().unwrap();
     let arena = crate::memory::ledger::CommittedKind::Arena;
-    let resources = fixture_charged(&device, &ledgers, &mut recorded, arena, scratch, |charges| {
-        ResourceAllocator::allocate(
-            &execution,
-            charges,
-            id,
-            &target_graphs,
-            &target_readout_graphs,
-            programs.drafter_graphs(),
-            None,
-            programs.state_graphs().unwrap(),
-            &ledgers,
-        )
-    })
+    let resources = fixture_charged(
+        &device,
+        &ledgers,
+        &mut recorded,
+        arena,
+        scratch,
+        |charges| {
+            ResourceAllocator::allocate(
+                &execution,
+                charges,
+                id,
+                &target_graphs,
+                &target_readout_graphs,
+                programs.drafter_graphs(),
+                None,
+                None,
+                programs.state_graphs().unwrap(),
+                &ledgers,
+            )
+        },
+    )
     .unwrap();
     let target_state = execution.resources().target_state();
     let request_slot = request_slot(&ledgers, &device, &execution, 0);
@@ -1031,6 +1119,7 @@ fn plan_only_fixture_with_bank(
         None,
         None,
         None,
+        None,
         TestFamily {
             control: None,
             programs,
@@ -1049,7 +1138,11 @@ fn plan_only_fixture_with_bank(
         request_slot,
     )
     .expect("the fixture holds its arena");
-    settle_ledgers(domain.domain.device(), domain.resources.ledgers(), &*domain.family.reading);
+    settle_ledgers(
+        domain.domain.device(),
+        domain.resources.ledgers(),
+        &*domain.family.reading,
+    );
     (domain, bindings)
 }
 
@@ -1064,18 +1157,25 @@ fn fixture_over_with_state_block_granules(
     device_request: platform::DeviceRequest,
     min_state_block_granules: u64,
 ) -> Fixture {
-    assert!(!(head && method.drafts()), "a drafted fixture's head store is its plan's");
+    assert!(
+        !(head && method.drafts()),
+        "a drafted fixture's head store is its plan's"
+    );
     let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
     let release = platform::ReleaseRate::of_machine(None);
-    let selected = platform::select_device(&catalog, ExecutionPath::Native, device_request, &release)
-        .unwrap_or_else(|error| panic!("{device_request} selects a device: {error}"));
+    let selected =
+        platform::select_device(&catalog, ExecutionPath::Native, device_request, &release)
+            .unwrap_or_else(|error| panic!("{device_request} selects a device: {error}"));
     let device = Rc::new(
         crate::test_support::open(&catalog, catalog.resolve(selected.info.selector()).unwrap())
             .unwrap_or_else(|error| panic!("the selected device opens: {error}")),
     );
     let definition = Rc::new(definition);
     let capacity_bytes = ResourceCapacity {
-        domain_bytes: crate::MemoryBudget::of_selected_stable(&selected).unwrap().capacity().min(512 * 1024 * 1024),
+        domain_bytes: crate::MemoryBudget::of_selected_stable(&selected)
+            .unwrap()
+            .capacity()
+            .min(512 * 1024 * 1024),
         tensor_operations: crate::TensorOperations::of(selected.info.forms_tensor_operations()),
         allocations: seismic::NativeAllocations::EXACT,
     };
@@ -1148,15 +1248,24 @@ fn fixture_over_with_state_block_granules(
         &target_readout_graphs,
         programs.drafter_graphs(),
         None,
+        None,
         programs.state_graphs().unwrap(),
     )
     .unwrap();
     let execution = Rc::new(draft.admit(resources_plan).unwrap());
     let id = ResourceDomainId::new("controlled-target-domain").unwrap();
     let (pressed, clock) = (Pressed::default(), TestClock::new());
-    let reading = Rc::new(StillHost::of(catalog, &device, pressed.clone(), clock.clone()));
+    let reading = Rc::new(StillHost::of(
+        catalog,
+        &device,
+        pressed.clone(),
+        clock.clone(),
+    ));
     let ledgers = fixture_ledgers_at(&device, &execution, &*reading, &clock);
-    assert!(reading.ledgers.set(ledgers.clone()).is_ok(), "a fixture opens its ledgers once");
+    assert!(
+        reading.ledgers.set(ledgers.clone()).is_ok(),
+        "a fixture opens its ledgers once"
+    );
     // What the load allocates as it starts, each allocation charged to its
     // claim as the load's are.
     let mut recorded = crate::memory::ledger::Recorded::default();
@@ -1165,7 +1274,9 @@ fn fixture_over_with_state_block_granules(
     let target_plan = execution.resources().target_state();
     let (pool, recurrent_pool) = if min_state_block_granules > 1 {
         let mut allocations = device.native_allocations();
-        allocations.least = allocations.least.max(target_plan.granule * min_state_block_granules);
+        allocations.least = allocations
+            .least
+            .max(target_plan.granule * min_state_block_granules);
         let pool = ledgers
             .open_pool_with_allocations(
                 &device,
@@ -1189,7 +1300,13 @@ fn fixture_over_with_state_block_granules(
         (pool, recurrent_pool)
     } else {
         ledgers
-            .open_state_pools_at(None, &device, seismic::Contract::DeviceOnly, target_plan.granule, target_plan.recurrent_granule)
+            .open_state_pools_at(
+                None,
+                &device,
+                seismic::Contract::DeviceOnly,
+                target_plan.granule,
+                target_plan.recurrent_granule,
+            )
             .expect("the fixture's device opens its state pool")
     };
     let state_pools = magnitude_state::StatePools {
@@ -1198,40 +1315,59 @@ fn fixture_over_with_state_block_granules(
     };
     let scratch = execution.resources().scratch_demand().unwrap();
     let arena = crate::memory::ledger::CommittedKind::Arena;
-    let resources = fixture_charged(&device, &ledgers, &mut recorded, arena, scratch, |charges| {
-        ResourceAllocator::allocate(
-            &execution,
-            charges,
-            id,
-            &target_graphs,
-            &target_readout_graphs,
-            programs.drafter_graphs(),
-            None,
-            programs.state_graphs().unwrap(),
-            &ledgers,
-        )
-    })
+    let resources = fixture_charged(
+        &device,
+        &ledgers,
+        &mut recorded,
+        arena,
+        scratch,
+        |charges| {
+            ResourceAllocator::allocate(
+                &execution,
+                charges,
+                id,
+                &target_graphs,
+                &target_readout_graphs,
+                programs.drafter_graphs(),
+                None,
+                None,
+                programs.state_graphs().unwrap(),
+                &ledgers,
+            )
+        },
+    )
     .unwrap();
     let target_state = execution.resources().target_state();
     // A drafted head's tables beside the target's; a spare head store has
     // no plan, and its initial slab and tables are charged as they are made.
-    let head_plan = execution.resources().head_state().filter(|_| method.drafts());
-    let spare_slab = if head && head_plan.is_none() { target_state.granule } else { 0 };
+    let head_plan = execution
+        .resources()
+        .head_state()
+        .filter(|_| method.drafts());
+    let spare_slab = if head && head_plan.is_none() {
+        target_state.granule
+    } else {
+        0
+    };
     // As a load makes its state: one request's opening as its slot, its
     // first slabs granules within it, and its address tables charged to a
     // claim of their own.
     let request_slot = request_slot(&ledgers, &device, &execution, spare_slab);
     let head_tables = head_plan.map_or(0, |state| state.table_bytes().unwrap());
-    let tables = crate::memory::ClaimDemand { device: target_state.table_bytes().unwrap() + head_tables, ..Default::default() };
+    let tables = crate::memory::ClaimDemand {
+        device: target_state.table_bytes().unwrap() + head_tables,
+        ..Default::default()
+    };
     let kind = crate::memory::ledger::CommittedKind::StateTables;
-    let (store, head) = fixture_charged(&device, &ledgers, &mut recorded, kind, tables, |charges| {
-        let store = target_state.allocate(charges, state_pools);
-        let head = match head_plan {
-            Some(state) => Some(state.allocate(charges, pool.clone()).unwrap()),
-            None => head.then(|| spare_head_store(charges, pool.clone())),
-        };
-        (store, head)
-    });
+    let (store, head) =
+        fixture_charged(&device, &ledgers, &mut recorded, kind, tables, |charges| {
+            let store = target_state.allocate(charges, state_pools);
+            let head = match head_plan {
+                Some(state) => Some(state.allocate(charges, pool.clone()).unwrap()),
+                None => head.then(|| spare_head_store(charges, pool.clone())),
+            };
+            (store, head)
+        });
     let store = store.unwrap();
     let has_head = head.is_some();
     let (domain, bindings) = ExecutorDomain::with_family(
@@ -1241,6 +1377,7 @@ fn fixture_over_with_state_block_granules(
         DeviceReader::open(reading.clone(), release, device).unwrap(),
         store,
         head,
+        None,
         None,
         None,
         TestFamily {
@@ -1261,7 +1398,11 @@ fn fixture_over_with_state_block_granules(
         request_slot,
     )
     .expect("the fixture holds its arena");
-    settle_ledgers(domain.domain.device(), domain.resources.ledgers(), &*domain.family.reading);
+    settle_ledgers(
+        domain.domain.device(),
+        domain.resources.ledgers(),
+        &*domain.family.reading,
+    );
     (domain, bindings)
 }
 
@@ -1269,16 +1410,34 @@ fn fixture_over_with_state_block_granules(
 /// (`CommittedKind::RequestSlot`): the load's ([`super::request_slot_bytes`]),
 /// and `spare` beside it, a spare head store's first slab, which no plan
 /// counts and which lies within it.
-pub fn request_slot(ledgers: &crate::memory::ledger::DeviceLedgers, device: &seismic::Device, execution: &ExecutionPlan, spare: u64) -> crate::memory::ledger::Claim {
-    let slot = crate::memory::ClaimDemand { device: super::request_slot_bytes(execution).unwrap() + spare, ..Default::default() };
-    ledgers.changes().change(|keeping| ledgers.claim_request_slot(&keeping.claims(), device, slot)).expect("the fixture's ledgers hold its request slot")
+pub fn request_slot(
+    ledgers: &crate::memory::ledger::DeviceLedgers,
+    device: &seismic::Device,
+    execution: &ExecutionPlan,
+    spare: u64,
+) -> crate::memory::ledger::Claim {
+    let slot = crate::memory::ClaimDemand {
+        device: super::request_slot_bytes(execution).unwrap() + spare,
+        ..Default::default()
+    };
+    ledgers
+        .changes()
+        .change(|keeping| ledgers.claim_request_slot(&keeping.claims(), device, slot))
+        .expect("the fixture's ledgers hold its request slot")
 }
 
 /// The bytes a request of `domain`'s load holds once reserved through
 /// `rows` rows: their slabs in both its stores
 /// (`memory::ledger::LoadShape::state_bytes`).
 pub fn reserved_bytes<F: ProgramFamily>(domain: &ExecutorDomain<F>, rows: u64) -> u64 {
-    domain.resources.ledgers().device().bytes(&crate::memory::ledger::Need::Request { sequence: RequestId(0), rows })
+    domain
+        .resources
+        .ledgers()
+        .device()
+        .bytes(&crate::memory::ledger::Need::Request {
+            sequence: RequestId(0),
+            rows,
+        })
 }
 
 /// The rows a request of `domain`'s load reserves as it opens about to
@@ -1288,8 +1447,13 @@ pub fn opening_rows<F: ProgramFamily>(domain: &ExecutorDomain<F>, rows: u64) -> 
 }
 
 /// The rows `request`'s reservation holds, none where it holds none.
-pub fn reservation_rows<F: ProgramFamily>(domain: &ExecutorDomain<F>, request: RequestId) -> Option<u64> {
-    domain.resident(request).map(|resident| resident.claim.rows())
+pub fn reservation_rows<F: ProgramFamily>(
+    domain: &ExecutorDomain<F>,
+    request: RequestId,
+) -> Option<u64> {
+    domain
+        .resident(request)
+        .map(|resident| resident.claim.rows())
 }
 
 /// Switch `domain`'s ledger scope to strict production ownership checking
@@ -1299,7 +1463,9 @@ pub fn reservation_rows<F: ProgramFamily>(domain: &ExecutorDomain<F>, request: R
 /// claims.
 pub fn strict_claimed_boundary(domain: &mut ExecutorDomain<TestFamily>, request: RequestId) {
     domain.resources.ledgers().changes().strict();
-    let boundary = domain.allocate_boundary().expect("boundary allocation fits");
+    let boundary = domain
+        .allocate_boundary()
+        .expect("boundary allocation fits");
     domain
         .resident_mut(request)
         .expect("request is resident")
@@ -1340,21 +1506,36 @@ fn fixture_pool(
     class: crate::memory::ledger::PoolClass,
 ) -> (seismic::Pool, Arc<dyn seismic::memory::Entry>) {
     let granule = FAKE_BANK_GRANULE;
-    let entries = ledgers.device().pool_block(class, std::num::NonZeroU64::new(granule).expect("a granule"));
+    let entries = ledgers.device().pool_block(
+        class,
+        std::num::NonZeroU64::new(granule).expect("a granule"),
+    );
     let entry = entries.blocks.clone();
-    let pool = seismic::Pool::open(&entries.charges(device, seismic::Contract::DeviceOnly), seismic::Contract::DeviceOnly, granule, granule)
-        .unwrap_or_else(|error| panic!("the fixture's device opens its store's {class:?} pool: {error}"));
+    let pool = seismic::Pool::open(
+        &entries.charges(device, seismic::Contract::DeviceOnly),
+        seismic::Contract::DeviceOnly,
+        granule,
+        granule,
+    )
+    .unwrap_or_else(|error| {
+        panic!("the fixture's device opens its store's {class:?} pool: {error}")
+    });
     (pool, entry)
 }
-
 
 /// The ledgers of the stores `device` reaches, in a scope of the test's own
 /// (no other test's claims in them), first read by `reading`, the one every
 /// later reading of the domain's is taken by: a reading after it moves
 /// others' memory only as the test moves it.
-fn settle_ledgers(device: &seismic::Device, ledgers: &crate::memory::ledger::DeviceLedgers, reading: &dyn StatusReading) {
+fn settle_ledgers(
+    device: &seismic::Device,
+    ledgers: &crate::memory::ledger::DeviceLedgers,
+    reading: &dyn StatusReading,
+) {
     for _ in 0..2 {
-        let sample = reading.sample(device, ledgers.changes()).expect("a test's sample stands beside its own scope's changes");
+        let sample = reading
+            .sample(device, ledgers.changes())
+            .expect("a test's sample stands beside its own scope's changes");
         ledgers.read(device, &sample);
     }
 }
@@ -1367,9 +1548,13 @@ fn fixture_ledgers_in(
 ) -> crate::memory::ledger::DeviceLedgers {
     use crate::memory::ledger::{DeviceLedgers, LoadShape};
     let ledgers = DeviceLedgers::open_in(scope, device, Arc::new(LoadShape::of(execution)));
-    let first = reading.sample(device, ledgers.changes()).expect("a test's sample stands beside its own scope's changes");
+    let first = reading
+        .sample(device, ledgers.changes())
+        .expect("a test's sample stands beside its own scope's changes");
     let ledgers = ledgers.read(device, &first).0;
-    let second = reading.sample(device, ledgers.changes()).expect("a test's second sample stands beside its own scope's changes");
+    let second = reading
+        .sample(device, ledgers.changes())
+        .expect("a test's second sample stands beside its own scope's changes");
     ledgers.read(device, &second);
     ledgers
 }
@@ -1385,8 +1570,17 @@ fn fixture_ledgers_at(
     fixture_ledgers_in(&scope, device, execution, reading)
 }
 
-pub(crate) fn fixture_ledgers(device: &seismic::Device, execution: &crate::ExecutionPlan, reading: &dyn StatusReading) -> crate::memory::ledger::DeviceLedgers {
-    fixture_ledgers_in(&crate::memory::ledger::Ledgers::new(), device, execution, reading)
+pub(crate) fn fixture_ledgers(
+    device: &seismic::Device,
+    execution: &crate::ExecutionPlan,
+    reading: &dyn StatusReading,
+) -> crate::memory::ledger::DeviceLedgers {
+    fixture_ledgers_in(
+        &crate::memory::ledger::Ledgers::new(),
+        device,
+        execution,
+        reading,
+    )
 }
 
 /// The backends a bank fixture is built on ([`banked`]): each discovery
@@ -1396,7 +1590,10 @@ pub(crate) fn fixture_ledgers(device: &seismic::Device, execution: &crate::Execu
 /// test.
 pub fn bank_backends() -> Vec<seismic::BackendName> {
     let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
-    seismic::BackendName::ALL.into_iter().filter(|&backend| available(&catalog, backend)).collect()
+    seismic::BackendName::ALL
+        .into_iter()
+        .filter(|&backend| available(&catalog, backend))
+        .collect()
 }
 
 /// A fixture on `backend`'s device whose family holds a fake elastic bank
@@ -1408,14 +1605,35 @@ pub fn banked(backend: seismic::BackendName, rows: u64, committed: u64) -> Fixtu
 }
 
 /// [`banked`], its launches pipelined (`lookahead`) or not.
-pub fn banked_with(backend: seismic::BackendName, rows: u64, committed: u64, lookahead: bool) -> Fixture {
-    with_bank(fixture_on(None, lookahead, false, platform::DeviceRequest::Backend(backend)), backend, rows, committed)
+pub fn banked_with(
+    backend: seismic::BackendName,
+    rows: u64,
+    committed: u64,
+    lookahead: bool,
+) -> Fixture {
+    with_bank(
+        fixture_on(
+            None,
+            lookahead,
+            false,
+            platform::DeviceRequest::Backend(backend),
+        ),
+        backend,
+        rows,
+        committed,
+    )
 }
 
 /// [`banked`] on a load whose prompt groups chain up to three launches, so
 /// a prompt's group can grow its places.
 pub fn banked_chain(backend: seismic::BackendName, rows: u64, committed: u64) -> Fixture {
-    let fixture = fixture_of(tiny_definition(), limits(2, 3, false), None, false, platform::DeviceRequest::Backend(backend));
+    let fixture = fixture_of(
+        tiny_definition(),
+        limits(2, 3, false),
+        None,
+        false,
+        platform::DeviceRequest::Backend(backend),
+    );
     with_bank(fixture, backend, rows, committed)
 }
 
@@ -1424,33 +1642,77 @@ pub fn banked_chain(backend: seismic::BackendName, rows: u64, committed: u64) ->
 pub fn drafted_on(device_request: platform::DeviceRequest) -> Fixture {
     let definition = crate::planning::fixtures::with_mtp_head(tiny_definition());
     let manifest = tiny_manifest(&definition);
-    let method = PlannedMethod::Mtp { greedy_proposals: 1, sampled_proposals: 1, widths: crate::DraftWidths::Adaptive };
-    fixture_over(definition, manifest, limits(2, 1, false), method, None, false, device_request)
+    let method = PlannedMethod::Mtp {
+        greedy_proposals: 1,
+        sampled_proposals: 1,
+        widths: crate::DraftWidths::Adaptive,
+    };
+    fixture_over(
+        definition,
+        manifest,
+        limits(2, 1, false),
+        method,
+        None,
+        false,
+        device_request,
+    )
 }
 
 /// [`banked`] on [`drafted_on`]'s load.
 pub fn banked_drafted(backend: seismic::BackendName, rows: u64, committed: u64) -> Fixture {
-    with_bank(drafted_on(platform::DeviceRequest::Backend(backend)), backend, rows, committed)
+    with_bank(
+        drafted_on(platform::DeviceRequest::Backend(backend)),
+        backend,
+        rows,
+        committed,
+    )
 }
 
 /// Attach a fake elastic bank of `rows` rows (`committed` of them backed) to an
 /// existing `fixture` on `backend`.
-pub fn banked_of(fixture: Fixture, backend: seismic::BackendName, rows: u64, committed: u64) -> Fixture {
+pub fn banked_of(
+    fixture: Fixture,
+    backend: seismic::BackendName,
+    rows: u64,
+    committed: u64,
+) -> Fixture {
     with_bank(fixture, backend, rows, committed)
 }
 
 /// `fixture`, its family holding a fake bank of `rows` rows, `committed`
 /// of them backed ([`banked`]).
-fn with_bank((mut domain, bindings): Fixture, backend: seismic::BackendName, rows: u64, committed: u64) -> Fixture {
+fn with_bank(
+    (mut domain, bindings): Fixture,
+    backend: seismic::BackendName,
+    rows: u64,
+    committed: u64,
+) -> Fixture {
     // The bank's slots lie in its store's records pool, as a load's records do.
-    let (pool, entry) = fixture_pool(domain.domain.device(), domain.resources.ledgers(), crate::memory::ledger::PoolClass::PRIMARY_RECORDS);
-    let region = [seismic::SlabRegion { element: seismic::Element::bool(), row_shape: vec![pool.granule()] }];
-    let slots = seismic::SlabTensor::in_pool(&seismic::Charges::tally(domain.domain.device()), &pool, 1, rows, &region)
-        .unwrap_or_else(|error| panic!("{backend:?}: the device's pool holds the bank: {error}"));
+    let (pool, entry) = fixture_pool(
+        domain.domain.device(),
+        domain.resources.ledgers(),
+        crate::memory::ledger::PoolClass::PRIMARY_RECORDS,
+    );
+    let region = [seismic::SlabRegion {
+        element: seismic::Element::bool(),
+        row_shape: vec![pool.granule()],
+    }];
+    let slots = seismic::SlabTensor::in_pool(
+        &seismic::Charges::tally(domain.domain.device()),
+        &pool,
+        1,
+        rows,
+        &region,
+    )
+    .unwrap_or_else(|error| panic!("{backend:?}: the device's pool holds the bank: {error}"));
     let bank = FakeBank::new(slots, domain.resources.ledgers().changes().clone());
     bank.hold_cache(domain.resources.ledgers(), entry, committed);
     domain.with_family_mut(|f| f.bank = Some(bank));
-    settle_ledgers(domain.domain.device(), domain.resources.ledgers(), &*domain.family.reading);
+    settle_ledgers(
+        domain.domain.device(),
+        domain.resources.ledgers(),
+        &*domain.family.reading,
+    );
     (domain, bindings)
 }
 
@@ -1494,7 +1756,9 @@ pub fn misses_by(steps: u64, reads: &[(usize, u64)]) -> magnitude_cost_model::Li
         requests[depth] = steps;
     }
     magnitude_cost_model::LiveDecode {
-        layers: vec![magnitude_cost_model::LayerReads::of_depths(&misses, &requests)],
+        layers: vec![magnitude_cost_model::LayerReads::of_depths(
+            &misses, &requests,
+        )],
         steps,
         rows: 1.,
         depth: 100,
@@ -1502,18 +1766,24 @@ pub fn misses_by(steps: u64, reads: &[(usize, u64)]) -> magnitude_cost_model::Li
 }
 
 /// The fake decode's read line: 0.4 ms and 0.5 ms a MB.
-pub const READ: magnitude_cost_model::ReadLine = match magnitude_cost_model::ReadLine::new(4e-4, 1. / 2e9) {
-    Ok(line) => line,
-    Err(_) => panic!("the fixtures' read line"),
-};
+pub const READ: magnitude_cost_model::ReadLine =
+    match magnitude_cost_model::ReadLine::new(4e-4, 1. / 2e9) {
+        Ok(line) => line,
+        Err(_) => panic!("the fixtures' read line"),
+    };
 
 /// Shrink `domain`'s state surplus ([`ExecutorDomain::shrink_state`]) and
 /// wait for the idle graph slots' release it began, if any, to end on the
 /// release thread, then finish it as a boundary does
 /// (`ExecutorDomain::advance_slot_release`): the bytes the state's pool
 /// returned to the OS and the slots' release released.
-pub fn shrink_settled<F: ProgramFamily>(domain: &mut ExecutorDomain<F>, bindings: &mut StateBindings) -> u64 {
-    let shrunk = domain.shrink_state(bindings, crate::CompletionWake::new(|| {})).unwrap();
+pub fn shrink_settled<F: ProgramFamily>(
+    domain: &mut ExecutorDomain<F>,
+    bindings: &mut StateBindings,
+) -> u64 {
+    let shrunk = domain
+        .shrink_state(bindings, crate::CompletionWake::new(|| {}))
+        .unwrap();
     let slots = match shrunk.slots {
         super::state::SlotRelease::Began => loop {
             if let Some(released) = domain.advance_slot_release() {
@@ -1529,14 +1799,27 @@ pub fn shrink_settled<F: ProgramFamily>(domain: &mut ExecutorDomain<F>, bindings
 /// A claim of every byte of cache `domain`'s device ledger yields, as a
 /// measurement claiming all the room there is takes it, held until it
 /// drops.
-pub fn take_all_cache<F: ProgramFamily>(domain: &ExecutorDomain<F>) -> crate::memory::ledger::Claim {
+pub fn take_all_cache<F: ProgramFamily>(
+    domain: &ExecutorDomain<F>,
+) -> crate::memory::ledger::Claim {
     let ledger = domain.resources.ledgers().device();
-    ledger.change(|keeping| ledger.claim_units(&keeping.claims(), crate::memory::ledger::CommittedKind::Scratch, std::num::NonZeroU64::MIN, u64::MAX)).0
+    ledger
+        .change(|keeping| {
+            ledger.claim_units(
+                &keeping.claims(),
+                crate::memory::ledger::CommittedKind::Scratch,
+                std::num::NonZeroU64::MIN,
+                u64::MAX,
+            )
+        })
+        .0
 }
 
 /// The device's memory ledger for `domain` (for memory-accounting assertions in
 /// scheduler/executor tests).
-pub fn device_ledger<F: ProgramFamily>(domain: &ExecutorDomain<F>) -> crate::memory::ledger::Ledger {
+pub fn device_ledger<F: ProgramFamily>(
+    domain: &ExecutorDomain<F>,
+) -> crate::memory::ledger::Ledger {
     domain.resources.ledgers().device().clone()
 }
 
@@ -1577,9 +1860,11 @@ pub fn take_committed_pageable<F: ProgramFamily>(
         .expect("committed pageable filler fits budget");
     ledger
         .change(|_| {
-            claim
-                .entry()
-                .take(&claim.entry().change(), bytes, seismic::memory::Wiring::Pageable)
+            claim.entry().take(
+                &claim.entry().change(),
+                bytes,
+                seismic::memory::Wiring::Pageable,
+            )
         })
         .expect("committed pageable filler allocates");
     claim
@@ -1587,7 +1872,9 @@ pub fn take_committed_pageable<F: ProgramFamily>(
 
 /// Claim all free room on `domain`'s device ledger without triggering any
 /// cache reclaimer, leaving bank cache above its floor untouched.
-pub fn take_non_bank_room<F: ProgramFamily>(domain: &ExecutorDomain<F>) -> crate::memory::ledger::Claim {
+pub fn take_non_bank_room<F: ProgramFamily>(
+    domain: &ExecutorDomain<F>,
+) -> crate::memory::ledger::Claim {
     let ledger = domain.resources.ledgers().device();
     let estimate = ledger.estimate();
     let free = estimate.free().min(estimate.allocatable());
@@ -1606,7 +1893,11 @@ pub fn take_non_bank_room<F: ProgramFamily>(domain: &ExecutorDomain<F>) -> crate
 /// The growth rule's inputs: the decode the fake bank counted, the
 /// fixtures' read line, and the resident step it is priced on: 15 ms at every depth, its all-hit
 /// steps' time.
-pub fn price_growth(domain: &mut ExecutorDomain<TestFamily>, bindings: &mut StateBindings, decode: magnitude_cost_model::LiveDecode) {
+pub fn price_growth(
+    domain: &mut ExecutorDomain<TestFamily>,
+    bindings: &mut StateBindings,
+    decode: magnitude_cost_model::LiveDecode,
+) {
     count_decode(domain, decode);
     measure_load(domain, bindings);
 }
@@ -1619,12 +1910,22 @@ pub fn measure_load(domain: &mut ExecutorDomain<TestFamily>, bindings: &mut Stat
     let experts = domain.family.bank.is_some().then(|| crate::ExpertMeasures {
         lines: crate::assessment::Priced::Measured(std::sync::Arc::from([])),
         read: crate::assessment::Priced::Measured(READ),
-        pass: crate::assessment::Priced::Pending(crate::assessment::PendingPrices::standing(crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required))),
+        pass: crate::assessment::Priced::Pending(crate::assessment::PendingPrices::standing(
+            crate::assessment::PointRequest::Costs(crate::assessment::CostWalk::Required),
+        )),
         tier_copy: crate::assessment::Priced::Measured(None),
         convert: crate::assessment::Priced::Measured(None),
     });
     let costs = load_costs(domain.expert_bank_plan());
-    domain.measure_load(crate::LoadMeasures { costs: Ok(costs), experts }, bindings).unwrap();
+    domain
+        .measure_load(
+            crate::LoadMeasures {
+                costs: Ok(costs),
+                experts,
+            },
+            bindings,
+        )
+        .unwrap();
 }
 
 /// A fixture's costs of a load banking `bank`'s experts, or none: a step of
@@ -1642,12 +1943,30 @@ pub fn load_costs(bank: Option<&crate::ExpertBankPlan>) -> crate::LoadCosts {
     let decode_rows = magnitude_kernels::constants::VERIFY_ROWS;
     let launches = || LaunchCounts::new(vec![Ok(0); decode_rows as usize]);
     let routed = |(layer, kind)| {
-        let work = Work { experts: Some(Experts { experts: 1, selected: 1, slab_bytes: Vec::new(), slab_flops: Vec::new() }), ..Work::default() };
-        (Kind { work, launches: launches() }, Some(LayerCall::Routed(RoutedCall { kind, layer })))
+        let work = Work {
+            experts: Some(Experts {
+                experts: 1,
+                selected: 1,
+                slab_bytes: Vec::new(),
+                slab_flops: Vec::new(),
+            }),
+            ..Work::default()
+        };
+        (
+            Kind {
+                work,
+                launches: launches(),
+            },
+            Some(LayerCall::Routed(RoutedCall { kind, layer })),
+        )
     };
     let resident = Census::new(std::iter::empty(), 0, decode_rows);
     let streamed = bank.map(|bank| {
-        Census::new(bank.routed_kinds().into_iter().enumerate().map(routed), 0, decode_rows)
+        Census::new(
+            bank.routed_kinds().into_iter().enumerate().map(routed),
+            0,
+            decode_rows,
+        )
     });
     let figures = seismic::measure::pricing::Figures {
         composition: Ok(1.),
@@ -1655,7 +1974,11 @@ pub fn load_costs(bank: Option<&crate::ExpertBankPlan>) -> crate::LoadCosts {
         step_round_trip: 0.015,
         ..crate::assessment::synthetic::costs().figures(&[&resident])
     };
-    let prices = magnitude_cost_model::LaunchPrices::new(TargetCensus::of(resident, streamed), figures, true);
+    let prices = magnitude_cost_model::LaunchPrices::new(
+        TargetCensus::of(resident, streamed),
+        figures,
+        true,
+    );
     crate::LoadCosts { prices }
 }
 
@@ -1663,7 +1986,13 @@ pub fn load_costs(bank: Option<&crate::ExpertBankPlan>) -> crate::LoadCosts {
 /// the device `device_request` selects: a load whose experts are held
 /// whole, its prompt pass a whole chain's three places (`ModelLoadPlan::pass`).
 pub fn chained(device_request: platform::DeviceRequest) -> Fixture {
-    fixture_of(tiny_definition(), limits(2, 3, false), None, false, device_request)
+    fixture_of(
+        tiny_definition(),
+        limits(2, 3, false),
+        None,
+        false,
+        device_request,
+    )
 }
 
 /// The places a prompt group of four one-row chunks opened on `fixture`
@@ -1672,7 +2001,11 @@ pub fn group_places_opened<F: ProgramFamily>(
     (mut domain, mut bindings): (Box<ExecutorDomain<F>>, StateBindings),
 ) -> usize {
     let operations = group_opening(&mut domain, &mut bindings);
-    let ReservedResources::Target(reservation) = domain.reserve(&mut bindings, &operations).unwrap().into_resources() else {
+    let ReservedResources::Target(reservation) = domain
+        .reserve(&mut bindings, &operations)
+        .unwrap()
+        .into_resources()
+    else {
         panic!("a prompt chunk reserves a target group")
     };
     let flight = domain
@@ -1686,7 +2019,10 @@ pub fn group_places_opened<F: ProgramFamily>(
 /// The first chunk of a prompt group of four one-row chunks on `domain`,
 /// its request open and the rest planned behind it: what
 /// [`group_places_opened`] submits.
-pub fn group_opening<F: ProgramFamily>(domain: &mut ExecutorDomain<F>, bindings: &mut StateBindings) -> Vec<Operation> {
+pub fn group_opening<F: ProgramFamily>(
+    domain: &mut ExecutorDomain<F>,
+    bindings: &mut StateBindings,
+) -> Vec<Operation> {
     let request = RequestId(80);
     let chunk = |position: usize| Operation::Forward {
         request,
@@ -1701,8 +2037,15 @@ pub fn group_opening<F: ProgramFamily>(domain: &mut ExecutorDomain<F>, bindings:
         front: Vec::new(),
         chain: None,
     };
-    domain.install_input(request, PreparedModelInput::continuation_only()).unwrap();
-    assert!(domain.open_served(bindings, request, None).unwrap().is_empty());
+    domain
+        .install_input(request, PreparedModelInput::continuation_only())
+        .unwrap();
+    assert!(
+        domain
+            .open_served(bindings, request, None)
+            .unwrap()
+            .is_empty()
+    );
     domain.plan_successors((1..4).map(chunk).collect());
     vec![chunk(0)]
 }
@@ -1714,7 +2057,10 @@ pub fn bank_row(domain: &ExecutorDomain<TestFamily>) -> u64 {
 
 /// The fake bank of `domain` counted `decode`, which its growth is priced
 /// on.
-pub fn count_decode(domain: &mut ExecutorDomain<TestFamily>, decode: magnitude_cost_model::LiveDecode) {
+pub fn count_decode(
+    domain: &mut ExecutorDomain<TestFamily>,
+    decode: magnitude_cost_model::LiveDecode,
+) {
     domain.with_family_mut(|f| f.bank.as_mut().expect("a banked fixture").decode = Some(decode));
 }
 
@@ -1738,7 +2084,10 @@ pub(crate) fn fake_bank(domain: &ExecutorDomain<TestFamily>) -> &FakeBank {
 
 /// Mutate the fake bank of `domain` ([`banked`]) cleanly across reclaimer detachment.
 #[cfg(test)]
-pub(crate) fn with_fake_bank_mut<R>(domain: &mut ExecutorDomain<TestFamily>, f: impl FnOnce(&mut FakeBank) -> R) -> R {
+pub(crate) fn with_fake_bank_mut<R>(
+    domain: &mut ExecutorDomain<TestFamily>,
+    f: impl FnOnce(&mut FakeBank) -> R,
+) -> R {
     domain.with_family_mut(|fam| f(fam.bank.as_mut().expect("a banked fixture")))
 }
 
@@ -2008,10 +2357,17 @@ pub struct FakeBank {
     /// ([`Self::hold_cache`]).
     pools: std::sync::OnceLock<Vec<std::sync::Arc<dyn seismic::memory::Entry>>>,
     /// The verdicts it was told, in order ([`ElasticBank::decided`]).
-    pub(crate) decided: std::sync::Mutex<Vec<(crate::experts::Step, crate::operation::RequestId, crate::AheadVerdict)>>,
+    pub(crate) decided: std::sync::Mutex<
+        Vec<(
+            crate::experts::Step,
+            crate::operation::RequestId,
+            crate::AheadVerdict,
+        )>,
+    >,
     /// The passes it was told were discarded, in order
     /// ([`ElasticBank::discarded`]).
-    pub(crate) discarded: std::sync::Mutex<Vec<(crate::experts::Step, crate::operation::RequestId)>>,
+    pub(crate) discarded:
+        std::sync::Mutex<Vec<(crate::experts::Step, crate::operation::RequestId)>>,
     /// The requests whose ahead names it was told to drop, in order
     /// ([`ElasticBank::closed`]).
     pub(crate) closed: std::sync::Mutex<Vec<crate::operation::RequestId>>,
@@ -2041,7 +2397,10 @@ type StepsIdleSlot = Arc<std::sync::Mutex<Option<StepsIdleFn>>>;
 enum FakeResize {
     Idle,
     /// To `to` slots, with the charge and the slots before it.
-    Prepared { to: u64, before: (u64, u64) },
+    Prepared {
+        to: u64,
+        before: (u64, u64),
+    },
     /// Installed, its release not yet taken.
     Releasing((u64, u64)),
     /// Released, as the bank's resize thread releases, before an advance
@@ -2101,7 +2460,11 @@ impl crate::memory::ledger::CacheReclaimer for FakeBankReclaimer {
                 let row = self.slots.pool().granule();
                 {
                     let mut resize = self.resize.lock().unwrap();
-                    if let FakeResize::Prepared { to, before: (_, from) } = *resize {
+                    if let FakeResize::Prepared {
+                        to,
+                        before: (_, from),
+                    } = *resize
+                    {
                         if to > from {
                             *resize = FakeResize::Stopped(from);
                             cache.fit(crate::BankHolding::Experts, from.saturating_sub(1) * row);
@@ -2116,7 +2479,9 @@ impl crate::memory::ledger::CacheReclaimer for FakeBankReclaimer {
                 let drop_slots = need.div_ceil(row).min(at - 1);
                 let to = at - drop_slots;
                 for &slot in backed.iter().rev().take(drop_slots as usize) {
-                    self.slots.free_slab(slot).map_err(|error| ReclaimError::Invariant(error.to_string()))?;
+                    self.slots
+                        .free_slab(slot)
+                        .map_err(|error| ReclaimError::Invariant(error.to_string()))?;
                 }
                 let returned = cache.changes().clone().back(|_| {
                     let returned = self
@@ -2143,7 +2508,10 @@ impl crate::memory::ledger::CacheReclaimer for FakeBankReclaimer {
                 let dropped = need.min(at);
                 let to = at - dropped;
                 self.host.store(to, std::sync::atomic::Ordering::Release);
-                cache.changes().clone().back(|_| cache.fit(crate::BankHolding::Host, to));
+                cache
+                    .changes()
+                    .clone()
+                    .back(|_| cache.fit(crate::BankHolding::Host, to));
                 Ok(ReclaimOutcome::Reclaimed(dropped))
             }
         }
@@ -2151,7 +2519,10 @@ impl crate::memory::ledger::CacheReclaimer for FakeBankReclaimer {
 }
 
 impl FakeBank {
-    pub fn new(slots: seismic::SlabTensor, changes: std::sync::Arc<crate::memory::ledger::Changes>) -> Self {
+    pub fn new(
+        slots: seismic::SlabTensor,
+        changes: std::sync::Arc<crate::memory::ledger::Changes>,
+    ) -> Self {
         let slots = Arc::new(slots);
         let resize = Arc::new(std::sync::Mutex::new(FakeResize::Idle));
         let host = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -2215,7 +2586,8 @@ impl FakeBank {
 
     /// Mark whether this fake bank reports `all_whole_published() == true`.
     pub fn set_all_whole(&self, whole: bool) {
-        self.all_whole.store(whole, std::sync::atomic::Ordering::Release);
+        self.all_whole
+            .store(whole, std::sync::atomic::Ordering::Release);
     }
 
     /// Set the `structural_regime_epoch()` reported by this fake bank.
@@ -2262,17 +2634,39 @@ impl FakeBank {
         // device store's own on unified memory.
         let mut pools = vec![device_pool];
         if ledgers.host().store() != ledgers.device().store() {
-            pools.push(ledgers.host().pool_block(crate::memory::ledger::PoolClass::PRIMARY_RECORDS, std::num::NonZeroU64::new(self.row()).expect("a slot's block")).blocks);
+            pools.push(
+                ledgers
+                    .host()
+                    .pool_block(
+                        crate::memory::ledger::PoolClass::PRIMARY_RECORDS,
+                        std::num::NonZeroU64::new(self.row()).expect("a slot's block"),
+                    )
+                    .blocks,
+            );
         }
-        assert!(self.pools.set(pools).is_ok(), "invariant violated: a fake bank holds its cache twice");
+        assert!(
+            self.pools.set(pools).is_ok(),
+            "invariant violated: a fake bank holds its cache twice"
+        );
         ledger
-            .change(|_| (0..committed).try_for_each(|_| self.slots.add_slab(seismic::SlabFill::Unwritten).map(drop)))
+            .change(|_| {
+                (0..committed)
+                    .try_for_each(|_| self.slots.add_slab(seismic::SlabFill::Unwritten).map(drop))
+            })
             .expect("the fixture's ledger holds its bank");
         if committed > 0 {
             let floor = ledger
-                .change(|keeping| ledger.claim(&keeping.claims(), crate::memory::ledger::Need::BankFloor { bytes: self.row() }))
+                .change(|keeping| {
+                    ledger.claim(
+                        &keeping.claims(),
+                        crate::memory::ledger::Need::BankFloor { bytes: self.row() },
+                    )
+                })
                 .expect("the fixture's ledger holds its bank floor");
-            assert!(self.floor.set(floor).is_ok(), "invariant violated: a fake bank holds its floor twice");
+            assert!(
+                self.floor.set(floor).is_ok(),
+                "invariant violated: a fake bank holds its floor twice"
+            );
         }
         let above = committed.saturating_sub(1) * self.row();
         let cache = ledger
@@ -2286,10 +2680,19 @@ impl FakeBank {
     }
 
     /// The pool entry of `ledger`'s store.
-    fn pool(&self, ledger: &crate::memory::ledger::Ledger) -> &std::sync::Arc<dyn seismic::memory::Entry> {
+    fn pool(
+        &self,
+        ledger: &crate::memory::ledger::Ledger,
+    ) -> &std::sync::Arc<dyn seismic::memory::Entry> {
         let store = ledger.store();
-        let pools = self.pools.get().expect("invariant violated: a fake bank charges before it holds its cache");
-        pools.iter().find(|pool| *pool.store() == store).expect("invariant violated: a fake bank's slots in a store without its pool")
+        let pools = self
+            .pools
+            .get()
+            .expect("invariant violated: a fake bank charges before it holds its cache");
+        pools
+            .iter()
+            .find(|pool| *pool.store() == store)
+            .expect("invariant violated: a fake bank's slots in a store without its pool")
     }
 
     /// The bytes of a slot: a granule of its pool.
@@ -2306,13 +2709,19 @@ impl FakeBank {
     /// bank's residency publishes them.
     pub fn cover_reads(&self, reading: bool) {
         let covers = self.covers.load(std::sync::atomic::Ordering::Acquire);
-        assert_ne!(crate::ExpertCover::after(covers).reading, reading, "the cover already reads so");
-        self.covers.store(covers + 1, std::sync::atomic::Ordering::Release);
+        assert_ne!(
+            crate::ExpertCover::after(covers).reading,
+            reading,
+            "the cover already reads so"
+        );
+        self.covers
+            .store(covers + 1, std::sync::atomic::Ordering::Release);
     }
 
     /// `steps` of the bank's run from now.
     pub fn running_steps(&self, steps: usize) {
-        self.steps.store(steps, std::sync::atomic::Ordering::Relaxed);
+        self.steps
+            .store(steps, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Take an installed shrink's release now, as the bank's resize thread
@@ -2333,7 +2742,11 @@ impl FakeBank {
         let at = self.slots();
         if to < at {
             let backed = self.slots.backed();
-            return backed.iter().rev().take((at - to) as usize).try_for_each(|&slot| self.slots.free_slab(slot).map(drop));
+            return backed
+                .iter()
+                .rev()
+                .take((at - to) as usize)
+                .try_for_each(|&slot| self.slots.free_slab(slot).map(drop));
         }
         let mut added = Vec::new();
         for _ in at..to {
@@ -2343,7 +2756,9 @@ impl FakeBank {
                     for slot in &added {
                         self.slots.free_slab(*slot)?;
                     }
-                    self.slots.pool().return_freed_sync(added.len() as u64 * self.row())?;
+                    self.slots
+                        .pool()
+                        .return_freed_sync(added.len() as u64 * self.row())?;
                     return Err(error);
                 }
             }
@@ -2360,8 +2775,14 @@ impl FakeBank {
         self.cache.changes().clone().change(|_| {
             let after = self.charged();
             if after < before.0 {
-                self.slots.pool().return_freed_sync(before.0 - after).expect("a test bank's freed slots return to the OS");
-                self.cache.fit(crate::BankHolding::Experts, after.saturating_sub(self.row()));
+                self.slots
+                    .pool()
+                    .return_freed_sync(before.0 - after)
+                    .expect("a test bank's freed slots return to the OS");
+                self.cache.fit(
+                    crate::BankHolding::Experts,
+                    after.saturating_sub(self.row()),
+                );
             }
         });
         FakeResize::Released(before)
@@ -2376,7 +2797,8 @@ impl FakeBank {
     }
 
     fn running(&self) -> bool {
-        !matches!(*self.resize.lock().unwrap(), FakeResize::Idle) || self.host_grown.lock().unwrap().is_some()
+        !matches!(*self.resize.lock().unwrap(), FakeResize::Idle)
+            || self.host_grown.lock().unwrap().is_some()
     }
 
     /// The bytes its slots hold: a granule each.
@@ -2390,7 +2812,10 @@ impl FakeBank {
         if !matches!(*resize, FakeResize::Idle) {
             return Ok(BankStep::Running);
         }
-        *resize = FakeResize::Prepared { to, before: (self.charged(), self.slots()) };
+        *resize = FakeResize::Prepared {
+            to,
+            before: (self.charged(), self.slots()),
+        };
         wake.complete();
         Ok(BankStep::Begun(crate::planning::BankTier::Bank))
     }
@@ -2440,7 +2865,10 @@ impl ElasticBank for FakeBank {
     fn stop_growths(&self) {
         let mut resize = self.resize.lock().unwrap();
         *resize = match std::mem::replace(&mut *resize, FakeResize::Idle) {
-            FakeResize::Prepared { to, before: (_, at) } if to > at => FakeResize::Stopped(at),
+            FakeResize::Prepared {
+                to,
+                before: (_, at),
+            } if to > at => FakeResize::Stopped(at),
             other => other,
         };
     }
@@ -2450,7 +2878,12 @@ impl ElasticBank for FakeBank {
     /// `ExpertBank::stop_growth(BankTier::Host)` stopping before slot 1.
     fn stop_host_growth(&self) {
         let mut host_grown = self.host_grown.lock().unwrap();
-        if let Some(BankResized::Grown { holding: crate::BankHolding::Host, from, .. }) = *host_grown {
+        if let Some(BankResized::Grown {
+            holding: crate::BankHolding::Host,
+            from,
+            ..
+        }) = *host_grown
+        {
             self.host.store(from, std::sync::atomic::Ordering::Release);
             *host_grown = Some(BankResized::Stopped {
                 holding: crate::BankHolding::Host,
@@ -2477,34 +2910,61 @@ impl ElasticBank for FakeBank {
     /// grid.
     fn tier_copy(&self, costs: &crate::assessment::TierCopyCosts) -> Result<(), DomainError> {
         if self.refuse_tier_copy {
-            return Err(DomainError::invariant("the tier copy's grid could not be written"));
+            return Err(DomainError::invariant(
+                "the tier copy's grid could not be written",
+            ));
         }
         *self.tier_copy.lock().unwrap() = Some(costs.clone());
         Ok(())
     }
 
-    fn price(&self, _lines: Option<std::sync::Arc<[magnitude_cost_model::ExpertLines]>>, _pass: Option<magnitude_cost_model::ExpertPass>, _prices: Option<magnitude_cost_model::LaunchPrices>) {}
+    fn price(
+        &self,
+        _lines: Option<std::sync::Arc<[magnitude_cost_model::ExpertLines]>>,
+        _pass: Option<magnitude_cost_model::ExpertPass>,
+        _prices: Option<magnitude_cost_model::LaunchPrices>,
+    ) {
+    }
 
     /// The fake reads nothing ahead; it keeps the verdict for its test.
-    fn decided(&self, step: crate::experts::Step, request: crate::operation::RequestId, verdict: &crate::AheadVerdict) {
-        self.decided.lock().expect("the fake bank's verdicts").push((step, request, verdict.clone()));
+    fn decided(
+        &self,
+        step: crate::experts::Step,
+        request: crate::operation::RequestId,
+        verdict: &crate::AheadVerdict,
+    ) {
+        self.decided
+            .lock()
+            .expect("the fake bank's verdicts")
+            .push((step, request, verdict.clone()));
     }
 
     /// Keeps the discarded pass for its test.
     fn discarded(&self, step: crate::experts::Step, request: crate::operation::RequestId) {
-        self.discarded.lock().expect("the fake bank's discarded passes").push((step, request));
+        self.discarded
+            .lock()
+            .expect("the fake bank's discarded passes")
+            .push((step, request));
     }
 
     /// Keeps the closed request for its test, and forwards it when wired.
     fn closed(&self, request: crate::operation::RequestId) {
-        self.closed.lock().expect("the fake bank's closed requests").push(request);
+        self.closed
+            .lock()
+            .expect("the fake bank's closed requests")
+            .push(request);
         if let Some(on_closed) = &self.on_closed {
             on_closed(request);
         }
     }
 
     fn draft_window(&self, _estimated_seconds: f64) {}
-    fn draft_tokens(&self, _request: crate::operation::RequestId, _tokens: &[crate::operation::TokenId]) {}
+    fn draft_tokens(
+        &self,
+        _request: crate::operation::RequestId,
+        _tokens: &[crate::operation::TokenId],
+    ) {
+    }
 
     /// Its slots shrink to `to`, at least one; its host tier releases
     /// nothing.
@@ -2544,7 +3004,9 @@ impl ElasticBank for FakeBank {
             holding: crate::BankHolding::Experts,
             tier: crate::planning::BankTier::Bank,
             at,
-            owed: self.cache.deficit(crate::BankHolding::Experts, at.saturating_sub(1) * unit),
+            owed: self
+                .cache
+                .deficit(crate::BankHolding::Experts, at.saturating_sub(1) * unit),
             prefill_reserve: 0,
             device_headroom: None,
             shape: BankShape::new(unit, 1, rows, rows),
@@ -2628,7 +3090,14 @@ impl ElasticBank for FakeBank {
 
     /// Its slots' growth takes its cache on `ledgers` first, as the served
     /// bank's does.
-    fn grow(&self, ledgers: &crate::memory::ledger::DeviceLedgers, holding: crate::BankHolding, to: u64, _mode: super::GrowthMode, wake: crate::CompletionWake) -> Result<BankStep, DomainError> {
+    fn grow(
+        &self,
+        ledgers: &crate::memory::ledger::DeviceLedgers,
+        holding: crate::BankHolding,
+        to: u64,
+        _mode: super::GrowthMode,
+        wake: crate::CompletionWake,
+    ) -> Result<BankStep, DomainError> {
         if !self.is_serving() {
             return Ok(BankStep::Deferred);
         }
@@ -2638,11 +3107,27 @@ impl ElasticBank for FakeBank {
         if holding == crate::BankHolding::Host {
             let from = self.host.load(std::sync::atomic::Ordering::Relaxed);
             let host = ledgers.of(crate::planning::BankTier::Host);
-            let Ok(claim) = host.change(|keeping| host.backing(&keeping.claims(), crate::memory::ledger::PoolClass::PRIMARY_RECORDS, to.saturating_sub(from))) else {
+            let Ok(claim) = host.change(|keeping| {
+                host.backing(
+                    &keeping.claims(),
+                    crate::memory::ledger::PoolClass::PRIMARY_RECORDS,
+                    to.saturating_sub(from),
+                )
+            }) else {
                 return Ok(BankStep::Deferred);
             };
             // Its slots back at once, the host pool's blocks charged.
-            ledgers.changes().change(|_| { let entry = self.pool(host); entry.take(&entry.change(), to.saturating_sub(from), seismic::memory::Wiring::Pageable) }).expect("the claim admitted the slots");
+            ledgers
+                .changes()
+                .change(|_| {
+                    let entry = self.pool(host);
+                    entry.take(
+                        &entry.change(),
+                        to.saturating_sub(from),
+                        seismic::memory::Wiring::Pageable,
+                    )
+                })
+                .expect("the claim admitted the slots");
             self.cache.grow(holding, claim);
             self.host.store(to, std::sync::atomic::Ordering::Relaxed);
             let now = std::time::Instant::now();
@@ -2652,18 +3137,31 @@ impl ElasticBank for FakeBank {
                 queued: zero,
                 planned: zero,
                 trips: Default::default(),
-                                prepared: now,
+                prepared: now,
                 installed: now,
                 released: now,
             };
             let holding = crate::BankHolding::Host;
-            *self.host_grown.lock().unwrap() = Some(BankResized::Grown { holding, from, to, grown: to - from, refused: None, times });
+            *self.host_grown.lock().unwrap() = Some(BankResized::Grown {
+                holding,
+                from,
+                to,
+                grown: to - from,
+                refused: None,
+                times,
+            });
             wake.complete();
             return Ok(BankStep::Begun(crate::planning::BankTier::Host));
         }
         let bytes = to.saturating_sub(self.slots()) * self.row();
         let bank = ledgers.of(crate::planning::BankTier::Bank);
-        let Ok(claim) = bank.change(|keeping| bank.backing(&keeping.claims(), crate::memory::ledger::PoolClass::PRIMARY_RECORDS, bytes)) else {
+        let Ok(claim) = bank.change(|keeping| {
+            bank.backing(
+                &keeping.claims(),
+                crate::memory::ledger::PoolClass::PRIMARY_RECORDS,
+                bytes,
+            )
+        }) else {
             return Ok(BankStep::Deferred);
         };
         let step = self.begin(to, wake)?;
@@ -2676,10 +3174,15 @@ impl ElasticBank for FakeBank {
         Ok(step)
     }
 
-    fn holding_storage(&self, holding: crate::BankHolding) -> Result<crate::planning::BankTier, DomainError> {
+    fn holding_storage(
+        &self,
+        holding: crate::BankHolding,
+    ) -> Result<crate::planning::BankTier, DomainError> {
         Ok(match holding {
             crate::BankHolding::Host => crate::planning::BankTier::Host,
-            crate::BankHolding::Experts | crate::BankHolding::Table { .. } => crate::planning::BankTier::Bank,
+            crate::BankHolding::Experts | crate::BankHolding::Table { .. } => {
+                crate::planning::BankTier::Bank
+            }
         })
     }
 
@@ -2697,7 +3200,9 @@ impl ElasticBank for FakeBank {
                 // A shrink needs no memory: its storage refusing it breaks
                 // an invariant, as the bank's does.
                 Err(refusal) if to < before.1 => {
-                    return Err(DomainError::invariant(format!("the expert bank's storage refused a shrink: {refusal}")));
+                    return Err(DomainError::invariant(format!(
+                        "the expert bank's storage refused a shrink: {refusal}"
+                    )));
                 }
                 Err(refusal) => (FakeResize::Refused(refusal), None),
             },
@@ -2716,7 +3221,7 @@ impl ElasticBank for FakeBank {
                     queued: zero,
                     planned: zero,
                     trips: Default::default(),
-                                        prepared: now,
+                    prepared: now,
                     installed: now,
                     released: now,
                 };
@@ -2741,12 +3246,20 @@ impl ElasticBank for FakeBank {
                 (FakeResize::Idle, Some(finished))
             }
             FakeResize::Stopped(at) => {
-                let stopped = BankResized::Stopped { holding: crate::BankHolding::Experts, at, preempted: true };
+                let stopped = BankResized::Stopped {
+                    holding: crate::BankHolding::Experts,
+                    at,
+                    preempted: true,
+                };
                 (FakeResize::Idle, Some(stopped))
             }
             FakeResize::Refused(refusal) => {
                 let at = self.slots();
-                let refused = BankResized::GrowthRefused { holding: crate::BankHolding::Experts, at, refusal };
+                let refused = BankResized::GrowthRefused {
+                    holding: crate::BankHolding::Experts,
+                    at,
+                    refusal,
+                };
                 (FakeResize::Idle, Some(refused))
             }
             FakeResize::Idle => (FakeResize::Idle, None),
@@ -2792,13 +3305,25 @@ impl ElasticBank for FakeBank {
             // A host tier's host slots, a byte of upload storage each.
             host: std::num::NonZeroU64::new(self.host_ceiling).map(|ceiling| {
                 let slots = self.host.load(std::sync::atomic::Ordering::Relaxed);
-                let last_resize = *self.host_last_resize.lock().expect("the fake host tier's last resize");
-                crate::HostResidency { slots, ceiling: ceiling.get(), bytes: slots, backing: false, last_resize }
+                let last_resize = *self
+                    .host_last_resize
+                    .lock()
+                    .expect("the fake host tier's last resize");
+                crate::HostResidency {
+                    slots,
+                    ceiling: ceiling.get(),
+                    bytes: slots,
+                    backing: false,
+                    last_resize,
+                }
             }),
             cover: self.cover(),
             disk_bytes: experts - self.slots(),
             tables: Vec::new(),
-            last_resize: *self.last_resize.lock().expect("the fake bank's last resize"),
+            last_resize: *self
+                .last_resize
+                .lock()
+                .expect("the fake bank's last resize"),
         })
     }
 
@@ -2828,9 +3353,10 @@ impl TestFamily {
     /// broken while a step of the bank runs.
     fn in_gap(&self) -> Result<(), String> {
         match &self.bank {
-            Some(bank) if !bank.in_gap() => {
-                Err(format!("a bank resize while {} steps run", bank.steps.load(std::sync::atomic::Ordering::Relaxed)))
-            }
+            Some(bank) if !bank.in_gap() => Err(format!(
+                "a bank resize while {} steps run",
+                bank.steps.load(std::sync::atomic::Ordering::Relaxed)
+            )),
             _ => Ok(()),
         }
     }
@@ -2851,13 +3377,27 @@ impl ProgramFamily for TestFamily {
     type TargetSubmission = TestSubmission<TargetLaunchCore, (), crate::TargetOutput>;
     type HeadSubmission = ControlledHeadSubmission;
     type VisionSubmission = PendingFailureSubmission<CompletedVisionWork>;
+    type AudioSubmission = PendingFailureSubmission<crate::programs::CompletedAudioWork>;
     type StateSubmission =
         ReadySubmission<crate::StateLaunchCore, crate::NativeGraphWorkspaceLease, ()>;
     fn bind_head(&self, _: &seismic::Charges, _: crate::ResidentHead, _: &ModelDefinition) -> Result<(), String> {
         self.head_bound.set(true);
         Ok(())
     }
-    fn bind_vision(&self, _: &seismic::Charges, _: crate::ResidentVision, _: &ModelDefinition) -> Result<(), String> {
+    fn bind_vision(
+        &self,
+        _: &seismic::Charges,
+        _: crate::ResidentVision,
+        _: &ModelDefinition,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn bind_audio(
+        &self,
+        _: &seismic::Charges,
+        _: crate::ResidentAudio,
+        _: &ModelDefinition,
+    ) -> Result<(), String> {
         Ok(())
     }
     fn head_is_bound(&self) -> bool {
@@ -2867,6 +3407,9 @@ impl ProgramFamily for TestFamily {
         Vec::new()
     }
     fn vision_is_bound(&self) -> bool {
+        false
+    }
+    fn audio_is_bound(&self) -> bool {
         false
     }
     fn state_is_bound(&self) -> bool {
@@ -2883,7 +3426,10 @@ impl ProgramFamily for TestFamily {
     }
 
     fn optional_constant_bytes(&self) -> Result<u64, &'static str> {
-        Ok(self.optional.as_ref().map_or(0, seismic::Tensor::charged_bytes))
+        Ok(self
+            .optional
+            .as_ref()
+            .map_or(0, seismic::Tensor::charged_bytes))
     }
 
     fn expert_bank(&self) -> Option<&dyn ElasticBank> {
@@ -2916,7 +3462,8 @@ impl ProgramFamily for TestFamily {
         match max_rows {
             Some(rows) if rows > magnitude_kernels::constants::VERIFY_ROWS => {
                 if self.prefill_arena_bytes_per_row > 0 {
-                    let bucket = crate::batching::row_class(rows as usize).unwrap_or(rows as usize) as u64;
+                    let bucket =
+                        crate::batching::row_class(rows as usize).unwrap_or(rows as usize) as u64;
                     bucket.saturating_mul(self.prefill_arena_bytes_per_row)
                 } else {
                     self.prefill_arena_bytes
@@ -2935,12 +3482,22 @@ impl ProgramFamily for TestFamily {
         _places: std::num::NonZeroUsize,
         _quiet: super::Quiet,
     ) -> Result<(), crate::resources::AllocationError> {
-        self.in_gap().map_err(|detail| crate::resources::AllocationError::Plan(crate::error::InvariantError { context: "a group's places", detail }))
+        self.in_gap().map_err(|detail| {
+            crate::resources::AllocationError::Plan(crate::error::InvariantError {
+                context: "a group's places",
+                detail,
+            })
+        })
     }
 
-    fn release_group(&self, _quiet: super::Quiet) -> Result<Option<Box<dyn FnOnce() + Send>>, String> {
+    fn release_group(
+        &self,
+        _quiet: super::Quiet,
+    ) -> Result<Option<Box<dyn FnOnce() + Send>>, String> {
         self.in_gap()?;
-        Ok(self.release_group_retired.then(|| Box::new(|| {}) as Box<dyn FnOnce() + Send>))
+        Ok(self
+            .release_group_retired
+            .then(|| Box::new(|| {}) as Box<dyn FnOnce() + Send>))
     }
 
     fn prepared_program_bytes(&self) -> u64 {
@@ -2957,8 +3514,7 @@ impl ProgramFamily for TestFamily {
         chain: Chain<ValidatedTargetLaunch>,
         _spare: crate::TargetGraphOutputLease,
         _pressure: &dyn Fn(&dyn ElasticBank) -> Option<crate::domain::RunningPressure>,
-    ) -> Result<Chain<Self::TargetSubmission>, crate::programs::ChainRefusal>
-    {
+    ) -> Result<Chain<Self::TargetSubmission>, crate::programs::ChainRefusal> {
         // The fixture runs no kernels, so it plans no readout for logits or
         // selections; feature-only primed chunks with a boundary tensor return
         // a standalone feature readout backed by that boundary tensor.
@@ -3060,6 +3616,12 @@ impl ProgramFamily for TestFamily {
         _: ValidatedVisionLaunch,
     ) -> Result<Self::VisionSubmission, (crate::SubmitError, ValidatedVisionLaunch)> {
         panic!("controlled fixture does not submit vision work")
+    }
+    fn submit_audio(
+        &self,
+        _: crate::ValidatedAudioLaunch,
+    ) -> Result<Self::AudioSubmission, (crate::SubmitError, crate::ValidatedAudioLaunch)> {
+        panic!("controlled fixture does not submit audio work")
     }
     fn submit_state(
         &self,
