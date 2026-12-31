@@ -46,9 +46,9 @@
   <section class="panel">
     <div class="label">Assistant speech</div>
     <div id="transcript"></div>
-    <div class="row" style="margin-top:12px;</h1> gap:18px;">
-      <div class="meter"><span>mic</span><div class="</span>bar"><div id="micLevel"></div></div></div>
-      <div class="meter"><span>out</span><div class="bar"><div id="outLevel</span>"></div></div></div>
+    <div class="row" style="margin-top:12px; gap:18px;">
+      <div class="meter"><span>mic</span><div class="bar"><div id="micLevel"></div></div></div>
+      <div class="meter"><span>out</span><div class="bar"><div id="outLevel"></div></div></div>
       <span id="stats" class="small"></span>
     </div>
   </section>
@@ -61,8 +61,8 @@
   <button id="startBtn">Start talking</button>
   <button id="stopBtn" class="stop" disabled>Stop</button>
   <button id="clearBtn" class="secondary">Clear</button>
-  <label><input id="drop</button>Old" type="checkbox" checked> drop stale mic audio when behind</label>
-  <label>server <input id="url</label>" type="text" value="ws://127.0.0.1:8085/v1/realtime?model=minicpm-o5-5-realtime" style="width: 360px;"></label>
+  <label><input id="dropOld" type="checkbox" checked> drop stale mic audio when behind</label>
+  <label>server <input id="url" type="text" value="ws://127.0.0.1:8085/v1/realtime?model=minicpm-o5-5-realtime" style="width: 360px;"></label>
 </div>
 <div class="controls" style="border-top:0; padding-top:0;">
   <label style="flex:1; align-items:flex-start;">system prompt
