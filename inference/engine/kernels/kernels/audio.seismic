@@ -84,12 +84,16 @@ fn audio_linear[M, N, K, NB, NR](x: &tensor[M, K] A, weight: &tensor[N, K] W,
             result[row, output] = sum
     return result
 
+# Vulkan: 64 x 64 output tiles of 256 invocations (4 x 4 outputs each),
+# staging A [64, 16] and the weight [16, 64] in F32 shared memory; each
+# output is the portable body's ascending-K FMA chain.
 native audio_linear for vulkan from "vulkan/audio_linear.comp":
     static (N, K, NB, NR)
     where NB <= 1 and NR <= 1 and form(W, DECODED) == 1
     launch audio_linear:
-        threadgroups (ceil_div(N, 256), M, 1)
+        threadgroups (ceil_div(N, 64), ceil_div(M, 64), 1)
         threads_per_threadgroup (256, 1, 1)
+        shared_bytes (8256)
 
 # CPU: one work item per output column, its weight row decoded once into
 # shared memory and projected against every row.

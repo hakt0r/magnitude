@@ -52,9 +52,13 @@ impl SessionBackend for StubBackend {
 
 pub fn timings() -> UnitTimings {
     UnitTimings {
+        audio_ms: 1.0,
         llm_ms: 2.0,
         tts_ms: 3.0,
         token2wav_ms: 4.0,
+        t2w_encoder_ms: 0.0,
+        t2w_flow_ms: 0.0,
+        t2w_hift_ms: 0.0,
         total_ms: 10.0,
     }
 }

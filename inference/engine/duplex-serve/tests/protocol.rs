@@ -246,9 +246,13 @@ fn sample_result() -> UnitResult {
         audio_tokens: 1,
         position_after: 123,
         timings: UnitTimings {
+            audio_ms: 1.0,
             llm_ms: 2.0,
             tts_ms: 3.0,
             token2wav_ms: 4.0,
+            t2w_encoder_ms: 5.0,
+            t2w_flow_ms: 6.0,
+            t2w_hift_ms: 7.0,
             total_ms: 10.0,
         },
     }
@@ -262,6 +266,7 @@ fn serializes_unit_committed_with_timings() {
     assert_eq!(committed["decision"], "binary_speak");
     assert_eq!(committed["text"], "hello");
     assert_eq!(committed["spoken_terminator"], "spoken_turn_eos");
+    assert_eq!(committed["timings"]["audio_ms"], 1.0);
     assert_eq!(committed["timings"]["llm_ms"], 2.0);
     assert_eq!(committed["timings"]["tts_ms"], 3.0);
     assert_eq!(committed["timings"]["token2wav_ms"], 4.0);

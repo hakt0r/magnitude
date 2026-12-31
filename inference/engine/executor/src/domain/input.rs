@@ -112,6 +112,7 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                 images,
                 audios,
                 poisoned: None,
+                audio_retained: false,
                 residency: RequestResidency::Dormant,
             },
         );

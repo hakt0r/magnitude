@@ -7,7 +7,8 @@ use magnitude_engine::options::ExecutionManifest;
 use magnitude_executor::{
     ConditioningRange, ConditioningRef, Demand, DomainError, ExecutorDomain, FeatureReader,
     FeatureSpan, Operation, Outcome, PhysicalDecision, RequestId, ReservedResources, SelectSpec,
-    StateBindings, SubmitFailure, TokenId, TtsChunk, TtsChunkInput, TtsConditionToken, WorkKind,
+    StateBindings, SubmitFailure, Token2WavTimings, TokenId, TtsChunk, TtsChunkInput,
+    TtsConditionToken, WorkKind,
 };
 use magnitude_family_contracts::{ActivationDType, PreparedAudioInput, PreparedModelInput};
 use magnitude_scheduler::owner::BetweenFlights;
@@ -48,6 +49,13 @@ impl DirectDomain {
         domain
             .install_input(request, PreparedModelInput::continuation_only())
             .map_err(Error::domain)?;
+        if definition.audio.is_some() {
+            // A duplex session encodes input audio every unit: keep the audio
+            // encoder resident instead of re-importing it after each clip.
+            domain
+                .retain_audio(request)
+                .map_err(|error| Error::domain(error.to_string()))?;
+        }
         let opened = Instant::now();
         let mut memory = BetweenFlights::new();
         let opened_request = memory::with_relief(
@@ -103,6 +111,18 @@ impl DirectDomain {
         self.domain.close(self.request).map_err(Error::domain)
     }
 
+    /// Open the attached speech components (TTS decoder, token2wav) now so
+    /// their one-time preparation is not on the first spoken unit.
+    pub fn prepare_speech(&mut self) -> Result<()> {
+        self.domain
+            .prepare_tts()
+            .map_err(|error| Error::domain(error.to_string()))?;
+        self.domain
+            .prepare_token2wav()
+            .map_err(|error| Error::domain(error.to_string()))?;
+        Ok(())
+    }
+
     pub fn run_tts_chunk(
         &mut self,
         tokens: &[TtsConditionToken<'_>],
@@ -119,6 +139,16 @@ impl DirectDomain {
     pub fn push_audio_tokens(&mut self, tokens: &[u32], end_of_turn: bool) -> Result<Vec<f32>> {
         self.domain
             .run_token2wav_chunk(tokens, end_of_turn)
+            .map_err(|error| Error::domain(error.to_string()))
+    }
+
+    pub fn push_audio_tokens_profiled(
+        &mut self,
+        tokens: &[u32],
+        end_of_turn: bool,
+    ) -> Result<(Vec<f32>, Token2WavTimings)> {
+        self.domain
+            .run_token2wav_chunk_profiled(tokens, end_of_turn)
             .map_err(|error| Error::domain(error.to_string()))
     }
 

@@ -11,9 +11,13 @@ use crate::session::DuplexRuntime;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnitTimings {
+    pub audio_ms: f64,
     pub llm_ms: f64,
     pub tts_ms: f64,
     pub token2wav_ms: f64,
+    pub t2w_encoder_ms: f64,
+    pub t2w_flow_ms: f64,
+    pub t2w_hift_ms: f64,
     pub total_ms: f64,
 }
 
@@ -67,10 +71,12 @@ impl DuplexRuntime {
         events: Vec<InputEvent>,
     ) -> Result<UnitResult> {
         let unit_started = Instant::now();
+        let audio_started = Instant::now();
         let audio_rows = match pcm {
             Some(samples) => Some(self.encode_audio(samples)?),
             None => None,
         };
+        let audio_ms = elapsed_ms(audio_started);
         let llm_started = Instant::now();
         let layout = self
             .protocol
@@ -279,6 +285,9 @@ impl DuplexRuntime {
         let mut audio_tokens = 0usize;
         let mut tts_ms = 0.0f64;
         let mut token2wav_ms = 0.0f64;
+        let mut t2w_encoder_ms = 0.0f64;
+        let mut t2w_flow_ms = 0.0f64;
+        let mut t2w_hift_ms = 0.0f64;
         if self.config.generate_audio && (!entries.is_empty() || turn_eos) {
             let condition: Vec<TtsConditionToken<'_>> = entries
                 .iter()
@@ -292,10 +301,14 @@ impl DuplexRuntime {
             tts_ms = elapsed_ms(tts_started);
             audio_tokens = chunk.audio_tokens.len();
             let wav_started = Instant::now();
-            audio = self
+            let (pcm, t2w) = self
                 .domain
-                .push_audio_tokens(&chunk.audio_tokens, turn_eos)?;
+                .push_audio_tokens_profiled(&chunk.audio_tokens, turn_eos)?;
+            audio = pcm;
             token2wav_ms = elapsed_ms(wav_started);
+            t2w_encoder_ms = t2w.encoder_ms;
+            t2w_flow_ms = t2w.flow_ms;
+            t2w_hift_ms = t2w.hift_ms;
         }
 
         let spans = {
@@ -327,9 +340,13 @@ impl DuplexRuntime {
         let spoken_text = self.vocab.decode(&text_ids).map_err(Error::tokenizer)?;
         let non_spoken_terminator = ns_reason;
         let timings = UnitTimings {
+            audio_ms,
             llm_ms,
             tts_ms,
             token2wav_ms,
+            t2w_encoder_ms,
+            t2w_flow_ms,
+            t2w_hift_ms,
             total_ms: elapsed_ms(unit_started),
         };
         let unit_index = self.unit_index;

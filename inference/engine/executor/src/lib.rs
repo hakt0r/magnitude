@@ -86,6 +86,7 @@ mod windowed_conveyor_tests;
 mod test_support;
 mod operation;
 pub use operation::LaunchWork;
+pub use token2wav::Token2WavTimings;
 pub use tts::{TtsChunk, TtsChunkInput, TtsConditionToken, TtsSampling};
 mod operators;
 mod planning;

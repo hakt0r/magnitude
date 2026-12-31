@@ -790,6 +790,10 @@ pub(super) struct RequestEntry {
     /// Set if a step could not read its weights: every later outcome fails
     /// (`Outcome::WeightReadFailed`) until the request closes.
     pub(super) poisoned: Option<crate::WeightReadError>,
+    /// Set by [`ExecutorDomain::retain_audio`]: the request will encode more
+    /// clips while resident (a live duplex session), so the audio encoder is
+    /// not idled to evictable cache between clips.
+    pub(super) audio_retained: bool,
     pub(super) residency: RequestResidency,
 }
 

@@ -9,6 +9,7 @@ mod session;
 mod state;
 mod weights;
 
+pub use session::Token2WavTimings;
 pub(crate) use session::{Token2WavConfig, Token2WavEngine};
 pub(crate) use weights::Token2WavArtifacts;
 

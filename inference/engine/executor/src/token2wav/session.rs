@@ -9,6 +9,7 @@ use super::rng::torch_randn_1d;
 use super::state::{build_caches, load_prompt, Caches, PromptTensors};
 use super::weights::{Token2WavArtifacts, WeightBank};
 use seismic::{Charges, Device};
+use std::time::Instant;
 
 pub(crate) const T2W_SILENCE_TOKEN: u32 = 4218;
 pub(crate) const T2W_CHUNK_SIZE: usize = 25;
@@ -115,6 +116,13 @@ impl Policy {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Token2WavTimings {
+    pub encoder_ms: f64,
+    pub flow_ms: f64,
+    pub hift_ms: f64,
+}
+
 pub(crate) struct Token2WavEngine {
     charges: Charges,
     caches: Caches,
@@ -141,6 +149,7 @@ pub(crate) struct Token2WavEngine {
     floor_left: usize,
     notch: Option<(f64, f64)>,
     turn_flushed: bool,
+    timings: Token2WavTimings,
 }
 
 impl Token2WavEngine {
@@ -207,6 +216,7 @@ impl Token2WavEngine {
             floor_left: 0,
             notch: None,
             turn_flushed: false,
+            timings: Token2WavTimings::default(),
         };
         engine.reset_turn()?;
         Ok(engine)
@@ -288,6 +298,10 @@ impl Token2WavEngine {
         self.push_tokens_with(&[], true, false, &[])
     }
 
+    pub(crate) fn timings(&self) -> Token2WavTimings {
+        self.timings
+    }
+
     pub(crate) fn push_tokens_with(
         &mut self,
         new_tokens: &[u32],
@@ -295,6 +309,7 @@ impl Token2WavEngine {
         force_flush: bool,
         chunk_terminators: &[u32],
     ) -> Result<Vec<f32>, String> {
+        self.timings = Token2WavTimings::default();
         self.tokens.extend_from_slice(new_tokens);
         let has_chunk_eos = !chunk_terminators.is_empty()
             && new_tokens
@@ -365,6 +380,7 @@ impl Token2WavEngine {
         };
         self.apply_mel_floor(&mut chunk_mel, mel_frames);
         let was_first = self.first_chunk;
+        let hift_started = Instant::now();
         let mut speech = self.hift.stream(
             &mut self.hifts,
             &self.charges,
@@ -372,6 +388,7 @@ impl Token2WavEngine {
             mel_frames,
             last_chunk,
         )?;
+        self.timings.hift_ms += hift_started.elapsed().as_secs_f64() * 1000.0;
         if !speech.is_empty() && was_first {
             self.first_chunk = false;
             if !last_chunk {
@@ -470,7 +487,9 @@ impl Token2WavEngine {
         geometry[ENCODER_GEOMETRY_VALID_TOKENS] = token_frames as i32;
         geometry[ENCODER_GEOMETRY_VALID_MEL] = mel_frames as i32;
         geometry[11] = count as i32;
+        let encoder_started = Instant::now();
         let mu_full = self.encoder.run(&self.charges, &token_ids, &geometry)?;
+        self.timings.encoder_ms += encoder_started.elapsed().as_secs_f64() * 1000.0;
         if mu_full.len() < mel_frames * 80 {
             return Err("the token2wav encoder returned too few mel frames".to_owned());
         }
@@ -500,6 +519,7 @@ impl Token2WavEngine {
         flow_geometry[7] = self.flow_n_before.min(302);
         flow_geometry[8] = self.flow_n_before;
         flow_geometry[10] = mel_frames as i32;
+        let flow_started = Instant::now();
         for step in 0..FLOW_STEPS {
             flow_geometry[1] = step as i32;
             flow_geometry[12] = 0;
@@ -528,6 +548,7 @@ impl Token2WavEngine {
                 dt = t_span[step + 2] - t_cur;
             }
         }
+        self.timings.flow_ms += flow_started.elapsed().as_secs_f64() * 1000.0;
         let mut mel = vec![0.0f32; mel_frames * 80];
         mel.copy_from_slice(&x[..mel_frames * 80]);
 

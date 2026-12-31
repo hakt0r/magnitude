@@ -44,6 +44,14 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             .map_err(DomainError::Input)
     }
 
+    /// Open the attached TTS component now rather than at its first chunk.
+    pub fn prepare_tts(&mut self) -> Result<(), DomainError> {
+        if self.tts_package.is_some() {
+            self.open_tts()?;
+        }
+        Ok(())
+    }
+
     /// Reset the TTS decoder's KV position for a new conversation turn.
     pub fn reset_tts(&mut self) {
         if let Some(engine) = self.tts_engine.borrow_mut().as_mut() {
@@ -67,6 +75,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             .tts()
             .ok_or_else(|| DomainError::invariant("the package has no TTS component"))?;
         let charges = self.component_charges();
+        // Opening the component prepares its kernels outside a load's planning
+        // scope; the planning session keeps the decoded kernel bundle and its
+        // checked entries shared across every kernel prepared here.
+        let _planning = seismic::PlanningSession::begin();
         let engine = TtsEngine::open(self.domain.device(), &charges, artifact, description)
             .map_err(DomainError::Input)?;
         *self.tts_engine.borrow_mut() = Some(engine);

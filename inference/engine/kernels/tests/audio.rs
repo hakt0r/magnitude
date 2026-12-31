@@ -313,6 +313,10 @@ fn linear_matches_its_portable_body() {
             ),
             (3, 5, 6, true, false, 2, DType::BF16, DType::BF16),
             (4, 3, 5, false, false, 0, DType::F32, DType::F32),
+            (130, 70, 40, true, true, 6, DType::F32, DType::F32),
+            (65, 64, 16, true, false, 0, DType::BF16, DType::BF16),
+            (70, 130, 17, true, false, 0, DType::BF16, DType::F32),
+            (1, 130, 33, true, false, 2, DType::F32, DType::F32),
         ] {
             let nb = usize::from(biased);
             let nr = usize::from(residual);

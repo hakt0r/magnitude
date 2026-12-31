@@ -41,6 +41,18 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         Ok((identity, audio))
     }
 
+    /// Keep the audio encoder resident for this request while it is resident,
+    /// rather than idling it to evictable cache between clips. A live duplex
+    /// session encodes a clip every unit, so an idle encoder would be
+    /// reclaimed and re-imported on every unit.
+    pub fn retain_audio(&mut self, request: RequestId) -> Result<(), DomainError> {
+        let entry = self.requests.get_mut(&request).ok_or_else(|| {
+            DomainError::invariant("the audio request has no admitted input")
+        })?;
+        entry.audio_retained = true;
+        Ok(())
+    }
+
     /// Drop a clip whose features have been read, so a streaming session does
     /// not retain one encoder output per unit.
     pub fn release_audio(&mut self, request: RequestId, identity: &str) -> Result<(), DomainError> {

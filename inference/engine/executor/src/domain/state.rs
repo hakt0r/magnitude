@@ -173,12 +173,13 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
     }
 
     /// Whether no resident request still has unencoded audio ahead of its
-    /// current position.
+    /// current position or is retaining the audio encoder for later clips
+    /// ([`ExecutorDomain::retain_audio`]).
     pub(super) fn audio_idle(&self) -> bool {
-        !self
-            .requests
-            .values()
-            .any(super::RequestEntry::has_pending_audio_encodes)
+        !self.requests.values().any(|entry| {
+            entry.has_pending_audio_encodes()
+                || (entry.audio_retained && entry.resident().is_some())
+        })
     }
 
     /// Value each resident request's reservation by what its replay costs

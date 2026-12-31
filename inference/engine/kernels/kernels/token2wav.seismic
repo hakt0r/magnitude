@@ -255,8 +255,9 @@ fn t2w_conv[T, C, O, K, PL, PR, M](x: &tensor[T, C] f32,
 native t2w_conv for vulkan from "vulkan/t2w_conv.comp":
     static (T, C, O, K, PL, PR, M)
     launch t2w_conv:
-        threadgroups (ceil_div(O, 256), M, 1)
+        threadgroups (ceil_div(O, 64), ceil_div(M, 64), 1)
         threads_per_threadgroup (256, 1, 1)
+        shared_bytes (8256)
 
 native t2w_conv for cpu from "cpu/t2w_conv.rs":
     static (T, C, O, K, PL, PR, M)
@@ -294,11 +295,15 @@ fn t2w_conv_cached[T, C, O, K, P, NB, NS, NL](x: &tensor[T, C] f32,
             result[row, output] = sum
     return result
 
+# Vulkan: 16 x 32 output tiles of 128 invocations (2 x 2 outputs each),
+# staging the gathered input rows and the weight in F32 shared memory; each
+# output is the portable body's channel-then-tap FMA chain.
 native t2w_conv_cached for vulkan from "vulkan/t2w_conv_cached.comp":
     static (T, C, O, K, P, NB, NS, NL)
     launch t2w_conv_cached:
-        threadgroups (ceil_div(O, 256), T, 1)
-        threads_per_threadgroup (256, 1, 1)
+        threadgroups (ceil_div(O, 32), ceil_div(T, 16), 1)
+        threads_per_threadgroup (128, 1, 1)
+        shared_bytes (3136)
 
 native t2w_conv_cached for cpu from "cpu/t2w_conv_cached.rs":
     static (T, C, O, K, P, NB, NS, NL)
@@ -687,7 +692,8 @@ native t2w_conformer_attention for vulkan from "vulkan/t2w_conformer_attention.c
     static (T, H, D, NP, TP, CAP, PP)
     launch t2w_conformer_attention:
         threadgroups (H, T, 1)
-        threads_per_threadgroup (1, 1, 1)
+        threads_per_threadgroup (64, 1, 1)
+        shared_bytes ((2 * D + 976) * 4)
 
 native t2w_conformer_attention for cpu from "cpu/t2w_conformer_attention.rs":
     static (T, H, D, NP, TP, CAP, PP)
@@ -812,7 +818,8 @@ native t2w_dit_attention for vulkan from "vulkan/t2w_dit_attention.comp":
     static (T, H, D, B2, SLOTS, TP, CAP)
     launch t2w_dit_attention:
         threadgroups (H, T, 1)
-        threads_per_threadgroup (1, 1, 1)
+        threads_per_threadgroup (64, 1, 1)
+        shared_bytes ((D + 976) * 4)
 
 native t2w_dit_attention for cpu from "cpu/t2w_dit_attention.rs":
     static (T, H, D, B2, SLOTS, TP, CAP)

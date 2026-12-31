@@ -99,6 +99,7 @@ impl DuplexRuntime {
             &runtime.config.tools,
         )?;
         runtime.feed_plain(&system_tokens)?;
+        runtime.domain.prepare_speech()?;
         Ok(runtime)
     }
 

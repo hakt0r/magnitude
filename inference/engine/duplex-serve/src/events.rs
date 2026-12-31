@@ -200,9 +200,13 @@ pub fn unit_committed(unit: usize, result: &UnitResult) -> Value {
         "audio_tokens": result.audio_tokens,
         "position_after": result.position_after,
         "timings": {
+            "audio_ms": timings.audio_ms,
             "llm_ms": timings.llm_ms,
             "tts_ms": timings.tts_ms,
             "token2wav_ms": timings.token2wav_ms,
+            "t2w_encoder_ms": timings.t2w_encoder_ms,
+            "t2w_flow_ms": timings.t2w_flow_ms,
+            "t2w_hift_ms": timings.t2w_hift_ms,
             "total_ms": timings.total_ms,
         },
     })

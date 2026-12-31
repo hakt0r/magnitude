@@ -138,7 +138,7 @@ and releases the runtime/GPU.
 | `response.spoken.end` | `unit`, `text`, `full_text`, `is_listen`, `speaking`, `decision`, `p_speak`, `reason` |
 | `response.output.delta` | `unit`, `kind: "audio"`, `audio` (base64 of 24 kHz mono raw float32 LE PCM), `sample_rate: 24000`, `format: "f32le"`; emitted only when the unit produced audio |
 | `response.non_spoken.end` | `unit`, `terminator` (`no_action`/`eos`/`abort`/`budget_reached`) |
-| `response.unit.committed` | `unit`, `is_listen`, `speaking`, `decision`, `p_speak`, `text`, `spoken_terminator`, `terminator`, `tool_calls`, `audio_samples`, `audio_tokens`, `position_after`, `timings` (`llm_ms`, `tts_ms`, `token2wav_ms`, `total_ms`) |
+| `response.unit.committed` | `unit`, `is_listen`, `speaking`, `decision`, `p_speak`, `text`, `spoken_terminator`, `terminator`, `tool_calls`, `audio_samples`, `audio_tokens`, `position_after`, `timings` (`audio_ms`, `llm_ms`, `tts_ms`, `token2wav_ms`, `t2w_encoder_ms`, `t2w_flow_ms`, `t2w_hift_ms`, `total_ms`) |
 | `session.closed` | `reason` (`client_closed`, `error`) |
 | `error` | `error: {type, code, message}` with `code` in `invalid_request`, `unsupported_component`, `worker_busy`, `internal_error` |
 
@@ -210,6 +210,28 @@ xdg-open http://127.0.0.1:8090/duplex-live.html
 
 The page connects to `ws://127.0.0.1:8085/v1/realtime?model=minicpm-o5-5-realtime`
 by default (editable in the page) and sends `generate_audio: true` on start.
+
+## Measured per-unit latency
+
+`inference/evaluation/scripts/duplex_pipeline_perf.py` (mrig `script` harness)
+drives a live release server on Vulkan (RX 7900 XTX, Q4_K_M LLM + F16 audio/TTS/
+token2wav, context 4096) and prints each `response.unit.committed` breakdown.
+Steady speaking units after the native kernel and residency work:
+
+| phase | steady (ms) | cold first speech (ms) |
+|---|---|---|
+| audio encode | ~26 | ~40 |
+| LLM unit (prefill + decode) | ~600 | ~1735 |
+| TTS | ~286 | ~856 |
+| token2wav encoder / flow / hift | 7 / 154 / 47 | 10 / 157 / 52 |
+| **unit total** | **~1136** | **~2851** |
+
+The audio encoder is retained across a duplex session (`ExecutorDomain::retain_audio`)
+instead of being idled and re-imported per unit; its Vulkan import is still the
+bulk of the first audio unit (~1.4 s) because Vulkan imports weights one tensor
+at a time. The LLM runs a MoE expert bank whose VRAM cache competes with the
+resident 630 MB audio encoder: freeing audio VRAM between units measurably
+speeds LLM decode at the cost of re-importing the encoder.
 
 ## Known gaps
 
