@@ -2,8 +2,10 @@
 //! input interpretation.
 pub mod audio;
 pub mod inputs;
+pub mod token2wav;
 pub mod tts;
 pub use audio::describe_audio;
+pub use token2wav::describe_token2wav;
 pub use tts::describe_tts;
 
 use crate::{Error, invalid};

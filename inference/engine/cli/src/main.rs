@@ -40,6 +40,7 @@ struct Options {
     draft: Option<PathBuf>,
     audio: Option<PathBuf>,
     tts: Option<PathBuf>,
+    token2wav_dir: Option<PathBuf>,
     host: String,
     port: u16,
     served_model: String,
@@ -61,7 +62,7 @@ struct Options {
 }
 
 const USAGE: &str = "magnitude-engine --model TARGET.gguf [--projector PROJECTOR.gguf | --no-projector] \
-[--draft DRAFT.gguf] [--audio AUDIO.gguf] [--tts TTS.gguf] [--host ADDR] [--port N] [--served-model NAME] [--context-tokens N] \
+[--draft DRAFT.gguf] [--audio AUDIO.gguf] [--tts TTS.gguf] [--token2wav-dir DIR] [--host ADDR] [--port N] [--served-model NAME] [--context-tokens N] \
 [--output-capacity N] [--prefill-tokens N] [--method auto|plain|mtp|dflash|dspark|dflash2|lilicorr] [--mtp-proposals N] [--draft-budget JSON|adaptive] \
 [--kv-codec dense|affine-k8v4] [--numerical-profile JSON_FILE] [--lookahead on|off] [--weight-cap BYTES | --device-room BYTES] [--telemetry URL] \
 [--device auto|metal|cuda|vulkan|cpu|SELECTOR] [--cache-dir DIR] \
@@ -109,6 +110,7 @@ fn parse() -> Result<Options, String> {
     let mut draft = None;
     let mut audio = None;
     let mut tts = None;
+    let mut token2wav_dir = None;
     let mut host = "127.0.0.1".to_owned();
     let mut port = 8080;
     let mut served_model = None;
@@ -138,6 +140,7 @@ fn parse() -> Result<Options, String> {
             "--draft" => draft = Some(PathBuf::from(value(&flag, &mut args)?)),
             "--audio" => audio = Some(PathBuf::from(value(&flag, &mut args)?)),
             "--tts" => tts = Some(PathBuf::from(value(&flag, &mut args)?)),
+            "--token2wav-dir" => token2wav_dir = Some(PathBuf::from(value(&flag, &mut args)?)),
             "--host" => host = value(&flag, &mut args)?,
             "--port" => port = number(&flag, &mut args)?,
             "--served-model" => served_model = Some(value(&flag, &mut args)?),
@@ -216,6 +219,7 @@ fn parse() -> Result<Options, String> {
         draft,
         audio,
         tts,
+        token2wav_dir,
         host,
         port,
         served_model,
@@ -430,6 +434,7 @@ fn run() -> Result<(), String> {
             draft: options.draft,
             audio: options.audio,
             tts: options.tts,
+            token2wav_dir: options.token2wav_dir,
         },
         model: ModelPolicy {
             draft_policy: options.draft_policy,

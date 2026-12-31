@@ -11,8 +11,8 @@ use crate::error::{
 use crate::families;
 use crate::options::InputModalities;
 use magnitude_artifacts::{
-    AudioProcessor, ImageProcessor, InputLayout, Package, PackageIdentity, TokenId,
-    TokenizerPayload,
+    AudioProcessor, ImageProcessor, InputLayout, Package, PackageIdentity, Token2WavDirectories,
+    TokenId, TokenizerPayload,
     gguf::{Directory, Value},
     media::PreparedMedia,
 };
@@ -135,7 +135,7 @@ pub fn interpret_target(
     audio: Option<&Directory>,
     identity: PackageIdentity,
 ) -> Result<InterpretedTarget, UnsupportedModel> {
-    interpret_target_with_tts(family, target, projector, audio, None, identity)
+    interpret_target_with_components(family, target, projector, audio, None, None, identity)
 }
 
 pub fn interpret_target_with_tts(
@@ -146,8 +146,20 @@ pub fn interpret_target_with_tts(
     tts: Option<&Directory>,
     identity: PackageIdentity,
 ) -> Result<InterpretedTarget, UnsupportedModel> {
+    interpret_target_with_components(family, target, projector, audio, tts, None, identity)
+}
+
+pub fn interpret_target_with_components(
+    family: &dyn ModelFamily,
+    target: &Directory,
+    projector: Option<&Directory>,
+    audio: Option<&Directory>,
+    tts: Option<&Directory>,
+    token2wav: Option<Token2WavDirectories<'_>>,
+    identity: PackageIdentity,
+) -> Result<InterpretedTarget, UnsupportedModel> {
     let bound = projector.map(|projector| {
-        family.inspect_with_components(target, Some(projector), audio, tts, identity)
+        family.inspect_with_components(target, Some(projector), audio, tts, token2wav, identity)
     });
     let refusal = match bound {
         Some(Ok(definition)) => {
@@ -162,7 +174,8 @@ pub fn interpret_target_with_tts(
         )),
         None => None,
     };
-    let definition = family.inspect_with_components(target, None, audio, tts, identity)?;
+    let definition =
+        family.inspect_with_components(target, None, audio, tts, token2wav, identity)?;
     Ok(InterpretedTarget {
         definition,
         projector_unavailable: refusal,
@@ -224,12 +237,13 @@ pub fn package_definition(
 ) -> Result<(&'static dyn ModelFamily, AdmittedDefinition), ResolveError> {
     let target = package.target().directory();
     let family = families::recognize(target).map_err(ResolveError::Unsupported)?;
-    let interpreted = interpret_target_with_tts(
+    let interpreted = interpret_target_with_components(
         family,
         target,
         package.projector().map(|projector| projector.directory()),
         package.audio().map(|audio| audio.directory()),
         package.tts().map(|tts| tts.directory()),
+        package.token2wav().map(|token2wav| token2wav.directories()),
         package.identity(),
     )
     .map_err(ResolveError::Unsupported)?;

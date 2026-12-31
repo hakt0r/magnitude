@@ -107,6 +107,9 @@ impl TtsDescription {
                 "the last TTS projector stage must produce the decoder width",
             ));
         }
+        if let Some(token2wav) = &self.token2wav {
+            token2wav.validate()?;
+        }
         Ok(())
     }
 }

@@ -11,7 +11,7 @@ pub mod minicpm;
 pub use family::Qwen35Family;
 
 use magnitude_artifacts::{
-    Package, PackageIdentity,
+    Package, PackageIdentity, Token2WavDirectories,
     gguf::{Directory, Value},
 };
 use magnitude_family_common::{Metadata, Tensors};
@@ -81,6 +81,7 @@ pub fn inspect_package(package: &Package) -> Result<ModelDefinition, Error> {
         package.projector().map(|projector| projector.directory()),
         package.audio().map(|audio| audio.directory()),
         package.tts().map(|tts| tts.directory()),
+        package.token2wav().map(|token2wav| token2wav.directories()),
         package.identity(),
     )
 }
@@ -151,15 +152,17 @@ pub fn inspect_components_with(
     audio: Option<&Directory>,
     identity: PackageIdentity,
 ) -> Result<ModelDefinition, Error> {
-    inspect_components_with_tts(directory, projector, audio, None, identity)
+    inspect_components_with_tts(directory, projector, audio, None, None, identity)
 }
 
-/// Inspect a target with optional vision, audio encoder and TTS components.
+/// Inspect a target with optional vision, audio encoder, TTS decoder and
+/// token2wav synthesis components.
 pub fn inspect_components_with_tts(
     directory: &Directory,
     projector: Option<&Directory>,
     audio: Option<&Directory>,
     tts: Option<&Directory>,
+    token2wav: Option<Token2WavDirectories<'_>>,
     identity: PackageIdentity,
 ) -> Result<ModelDefinition, Error> {
     let architecture = recognize(directory)?;
@@ -261,7 +264,22 @@ pub fn inspect_components_with_tts(
     let audio = audio
         .map(|audio| minicpm::audio::describe_audio(audio))
         .transpose()?;
-    let tts = tts.map(minicpm::tts::describe_tts).transpose()?;
+    let token2wav = token2wav
+        .map(minicpm::token2wav::describe_token2wav)
+        .transpose()?;
+    if token2wav.is_some() && tts.is_none() {
+        return Err(invalid(
+            "a token2wav component requires a TTS decoder component",
+        ));
+    }
+    let tts = match tts {
+        Some(tts) => {
+            let mut description = minicpm::tts::describe_tts(tts)?;
+            description.token2wav = token2wav;
+            Some(description)
+        }
+        None => None,
+    };
     let definition = ModelDefinition {
         family: FamilyId(family_id.into()),
         artifact_identity: identity,

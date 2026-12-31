@@ -1,6 +1,6 @@
 //! TTS component description data types.
 
-use crate::{ActivationDType, WeightDescriptor};
+use crate::{ActivationDType, Token2WavDescription, WeightDescriptor};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,4 +62,7 @@ pub struct TtsDescription {
     /// Semantic projector stages applied in order, with ReLU between stages:
     /// `projector_input` → hidden.
     pub projector: Vec<TtsLinear>,
+    /// The token2wav synthesis component paired with this decoder.
+    #[serde(default)]
+    pub token2wav: Option<Box<Token2WavDescription>>,
 }

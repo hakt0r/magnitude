@@ -19,17 +19,18 @@ mod preprocessing;
 mod source;
 pub mod support;
 
-pub use audio::{
-    AudioProcessor, AudioProcessorConfig, AudioStreamingConfig, AudioWindow, Mel,
-};
+pub use audio::{AudioProcessor, AudioProcessorConfig, AudioStreamingConfig, AudioWindow, Mel};
 pub use audio_streaming::{StreamingMel, StreamingMelOutput};
 pub use error::{Error, SplitError};
 pub use identity::{ArtifactIdentity, PackageIdentity};
 pub use layout::{BoundaryRule, InputLayout, InputSpan, PromptCoordinates};
-pub use package::{ComponentFile, ComponentManifest, Package, PackageHeaders, PackageManifest, model_store};
+pub use package::{
+    ComponentFile, ComponentManifest, Package, PackageHeaders, PackageManifest,
+    Token2WavComponents, Token2WavDirectories, Token2WavManifest, Token2WavPaths, model_store,
+};
 pub use payload::{TemplatePayload, TemplateSource, TokenizerPayload};
 pub use preprocessing::{
-    ImageProcessor, ImageProcessorConfig, ImageResize, Resampling, MAX_IMAGES_PER_REQUEST,
+    ImageProcessor, ImageProcessorConfig, ImageResize, MAX_IMAGES_PER_REQUEST, Resampling,
 };
 pub use source::{FileSource, SourceReader};
 pub use support::{UnsupportedReason, WeightTypeCount};

@@ -1,6 +1,6 @@
 //! MiniCPM-o 5.5 TTS decoder interpretation.
 
-use crate::{invalid, Error};
+use crate::{Error, invalid};
 use magnitude_artifacts::gguf::{Directory, Value};
 use magnitude_family_common::{Metadata, Tensors};
 use magnitude_family_contracts::{ActivationDType, TtsDescription, TtsLayer, TtsLinear};
@@ -132,6 +132,7 @@ pub fn describe_tts(directory: &Directory) -> Result<Box<TtsDescription>, Error>
         audio_embedding,
         audio_head,
         projector,
+        token2wav: None,
     });
     description
         .validate()

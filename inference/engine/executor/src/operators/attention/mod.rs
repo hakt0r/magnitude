@@ -1627,6 +1627,7 @@ pub(crate) mod tests {
                 draft: None,
                 audio: None,
                 tts: None,
+                token2wav: None,
             };
             (definition, manifest)
         }

@@ -493,6 +493,7 @@ fn configured(
             draft: None,
             audio: None,
             tts: None,
+            token2wav_dir: None,
         },
         model: policy,
         context_tokens,

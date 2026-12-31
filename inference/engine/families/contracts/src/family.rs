@@ -7,7 +7,7 @@
 
 use crate::{ModelDefinition, ModelInputAdapter, SublayerIndex, TapPoint};
 use magnitude_artifacts::{
-    PackageIdentity, TokenId, UnsupportedReason,
+    PackageIdentity, Token2WavDirectories, TokenId, UnsupportedReason,
     gguf::{Directory, Value},
 };
 use std::{error, fmt};
@@ -130,17 +130,19 @@ pub trait ModelFamily: Send + Sync {
         self.inspect(target, projector, identity)
     }
 
-    /// Build the definition with the package's optional audio and TTS
-    /// components. Families without them accept the same target they always do.
+    /// Build the definition with the package's optional audio, TTS and
+    /// token2wav components. Families without them accept the same target they
+    /// always do.
     fn inspect_with_components(
         &self,
         target: &Directory,
         projector: Option<&Directory>,
         audio: Option<&Directory>,
         tts: Option<&Directory>,
+        token2wav: Option<Token2WavDirectories<'_>>,
         identity: PackageIdentity,
     ) -> Result<ModelDefinition, FamilyError> {
-        let _ = tts;
+        let _ = (tts, token2wav);
         self.inspect_with_audio(target, projector, audio, identity)
     }
 

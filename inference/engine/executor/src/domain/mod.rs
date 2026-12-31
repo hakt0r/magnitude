@@ -49,6 +49,7 @@ pub(crate) use state::claimed_through;
 pub use state::request_slot_bytes;
 mod audio;
 mod target;
+mod token2wav;
 mod tts;
 mod vision;
 
@@ -1368,6 +1369,10 @@ pub struct ExecutorDomain<F: ProgramFamily = NativeFamily> {
     /// opened lazily on the first TTS chunk.
     tts_package: Option<Arc<magnitude_artifacts::Package>>,
     tts_engine: RefCell<Option<Box<crate::tts::TtsEngine>>>,
+    /// The package's token2wav synthesis component, attached by the engine
+    /// load and opened lazily on the first token2wav chunk.
+    token2wav_package: Option<Arc<magnitude_artifacts::Package>>,
+    token2wav_engine: RefCell<Option<Box<crate::token2wav::Token2WavEngine>>>,
     /// The latest reading's answer ([`MemoryProbe::answer`]): each store's
     /// generation at it, and the response the owner owes.
     answered: RefCell<Answered>,
@@ -5362,6 +5367,8 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
             audio_component: serving_heap::OptionalSlot::from_loader(audio_loader),
             tts_package: None,
             tts_engine: RefCell::new(None),
+            token2wav_package: None,
+            token2wav_engine: RefCell::new(None),
             queue: queue::Queue::Empty,
             queue_pinned,
             prefix_evictor,

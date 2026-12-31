@@ -246,6 +246,7 @@ fn routed_mtp_fixture() -> (ModelDefinition, PackageManifest) {
         draft: None,
         audio: None,
         tts: None,
+        token2wav: None,
     };
     (definition, manifest)
 }

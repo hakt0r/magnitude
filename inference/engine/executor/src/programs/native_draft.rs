@@ -7405,6 +7405,7 @@ mod composition_tests {
             draft: Some(make_manifest(draft_weights, "deepseek41-dspark.gguf", 42)),
             audio: None,
             tts: None,
+            token2wav: None,
         };
         (definition, manifest)
     }
@@ -7655,6 +7656,7 @@ mod composition_tests {
             draft: Some(make_manifest(draft_weights, "qwen4-dflash.gguf", 52)),
             audio: None,
             tts: None,
+            token2wav: None,
         };
 
         let (load, state, _) = setup_draft_fixture(&definition, &manifest, 8);

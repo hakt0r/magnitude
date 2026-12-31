@@ -488,6 +488,7 @@ pub(crate) fn declared_model(
         draft: None,
         audio: None,
         tts: None,
+        token2wav: None,
     };
     (definition, manifest)
 }

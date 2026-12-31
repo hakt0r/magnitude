@@ -115,6 +115,7 @@ pub fn configuration(
             draft,
             audio: None,
             tts: None,
+            token2wav_dir: None,
         },
         model: ModelPolicy {
             draft_policy: None,

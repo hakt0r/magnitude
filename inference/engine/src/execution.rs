@@ -3980,6 +3980,11 @@ fn assemble_domain(
             .attach_tts(package.clone())
             .map_err(|error| internal(error.to_string()))?;
     }
+    if manifest.definition.token2wav().is_some() {
+        domain
+            .attach_token2wav(package.clone())
+            .map_err(|error| internal(error.to_string()))?;
+    }
     report_load_phase("state and domain allocation", &mut phase_started);
     report_load_memory("domain allocated", &device);
     // Release any remaining pre-claimed drafter reserve into the ledger.

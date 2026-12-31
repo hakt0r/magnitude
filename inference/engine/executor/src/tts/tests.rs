@@ -60,6 +60,7 @@ fn description() -> TtsDescription {
             linear("projector_semantic.linear1", HIDDEN, 4, true),
             linear("projector_semantic.linear2", HIDDEN, HIDDEN, true),
         ],
+        token2wav: None,
     }
 }
 

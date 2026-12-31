@@ -231,6 +231,7 @@ fn engine_configuration(
             draft: package.draft.filter(|_| !bounds.plain),
             audio: package.audio,
             tts: None,
+            token2wav_dir: None,
         },
         model: ModelPolicy {
             method: if bounds.plain {

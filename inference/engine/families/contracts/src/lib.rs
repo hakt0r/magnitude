@@ -22,6 +22,8 @@ mod draft;
 mod family;
 mod images;
 mod inputs;
+mod token2wav;
+mod token2wav_types;
 mod tts;
 mod tts_types;
 mod vision;
@@ -54,6 +56,7 @@ pub use audio::{
     AudioTail, AudioWeight,
 };
 pub use audio_input::{audio_clip_identity, AudioContextMeta, PreparedAudioInput};
+pub use token2wav::Token2WavDescription;
 pub use tts::{TtsDescription, TtsLayer, TtsLinear};
 pub use draft::{
     Affine, AffinePart, BlockAttention, BlockConvolutions, BlockLayout, CORRECTOR_FEATURES,
@@ -1530,6 +1533,14 @@ pub struct ModelDefinition {
 }
 
 impl ModelDefinition {
+    /// The package's token2wav synthesis component, paired with its TTS
+    /// decoder when both are present.
+    pub fn token2wav(&self) -> Option<&Token2WavDescription> {
+        self.tts
+            .as_deref()
+            .and_then(|tts| tts.token2wav.as_deref())
+    }
+
     pub fn validate(&self) -> Result<(), DefinitionError> {
         if self.family.0.is_empty() {
             return Err(DefinitionError::new("model family identity is empty"));

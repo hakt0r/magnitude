@@ -59,6 +59,10 @@ pub struct PackageOptions {
     pub audio: Option<PathBuf>,
     /// An optional TTS decoder component.
     pub tts: Option<PathBuf>,
+    /// An optional token2wav synthesis component directory, holding
+    /// `encoder.gguf`, `flow_matching.gguf`, `flow_extra.gguf`,
+    /// `causal_hift.gguf` and `prompt_cache.gguf`.
+    pub token2wav_dir: Option<PathBuf>,
 }
 
 impl PackageOptions {
@@ -69,6 +73,7 @@ impl PackageOptions {
             draft,
             audio: None,
             tts: None,
+            token2wav_dir: None,
         }
     }
 
@@ -81,6 +86,12 @@ impl PackageOptions {
     /// Set the package's TTS decoder component.
     pub fn with_tts(mut self, tts: impl Into<PathBuf>) -> Self {
         self.tts = Some(tts.into());
+        self
+    }
+
+    /// Set the directory holding the package's five token2wav GGUFs.
+    pub fn with_token2wav_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.token2wav_dir = Some(directory.into());
         self
     }
 
@@ -109,8 +120,12 @@ impl PackageOptions {
             Some(audio) => package.with_audio(audio)?,
             None => package,
         };
-        match &self.tts {
-            Some(tts) => package.with_tts(tts),
+        let package = match &self.tts {
+            Some(tts) => package.with_tts(tts)?,
+            None => package,
+        };
+        match &self.token2wav_dir {
+            Some(directory) => package.with_token2wav_dir(directory),
             None => Ok(package),
         }
     }
@@ -1877,6 +1892,7 @@ pub(crate) mod tests {
             draft: None,
             audio: None,
             tts: None,
+            token2wav: None,
         };
         let model = ModelPolicy::default().resolve(&definition).unwrap();
         ExecutionManifest::new(

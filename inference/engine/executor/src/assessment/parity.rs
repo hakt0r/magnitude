@@ -590,6 +590,7 @@ fn qwen3_6_with_its_draft_is_placed_on_an_m4_pro_and_an_rtx3090() {
         )),
         audio: None,
         tts: None,
+        token2wav: None,
     };
     let method = PlannedMethod::DFlash { proposals, widths: crate::DraftWidths::Adaptive };
     for (machine, topology, backend) in [("m4_pro", recorded::m4_pro(), BackendName::Metal), ("rtx3090", recorded::rtx3090(), BackendName::Cuda)] {

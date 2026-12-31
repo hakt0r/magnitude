@@ -280,6 +280,7 @@ pub(crate) fn fixture_manifest(definition: &ModelDefinition) -> PackageManifest 
         draft: None,
         audio: None,
         tts: None,
+        token2wav: None,
     }
 }
 

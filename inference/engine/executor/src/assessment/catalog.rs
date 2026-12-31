@@ -412,6 +412,7 @@ pub(super) fn target_manifest(
         draft: None,
         audio: None,
         tts: None,
+        token2wav: None,
     }
 }
 
@@ -940,6 +941,7 @@ fn plan_and_charge_separate_draft(
             draft: Some(component(draft_file, &draft, ArtifactIdentity([9; 32]))),
             audio: None,
             tts: None,
+            token2wav: None,
         };
         let selection = ComponentSelection {
             head: true,
@@ -1215,6 +1217,7 @@ fn every_catalog_variant_lists_kernels_over_every_finalized_readout() {
                     draft: draft_component,
                     audio: None,
                     tts: None,
+                    token2wav: None,
                 };
                 let selection = ComponentSelection {
                     head,
