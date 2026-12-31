@@ -115,7 +115,18 @@ impl DuplexRuntime {
         self.protocol.step_label()
     }
 
+    /// The session may not ask the sequence for rows past its configured
+    /// context: a clean protocol error ends the session instead of letting a
+    /// step overrun the request's reserved rows.
+    fn ensure_context(&self, rows: usize) -> Result<()> {
+        if self.position().saturating_add(rows) > self.config.context_tokens {
+            return Err(Error::protocol("the session reached its context limit"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn feed_plain(&mut self, tokens: &[u32]) -> Result<()> {
+        self.ensure_context(tokens.len())?;
         let max = self.domain.max_prefill_rows().max(1);
         for chunk in tokens.chunks(max) {
             self.domain
@@ -131,6 +142,7 @@ impl DuplexRuntime {
         final_demand: Demand,
         final_select: Vec<SelectSpec>,
     ) -> Result<StepOutcome> {
+        self.ensure_context(tokens.len())?;
         let max = self.domain.max_prefill_rows().max(1);
         let hidden = self.domain.hidden();
         let audio = conditioning.map(|(rows, start)| (rows, start, rows.len() / hidden));
@@ -176,6 +188,7 @@ impl DuplexRuntime {
         features: bool,
         logits: bool,
     ) -> Result<StepOutcome> {
+        self.ensure_context(tokens.len())?;
         let position = self.domain.position() + tokens.len() - 1;
         let spec = SelectSpec {
             sampling: Sampling::Greedy,

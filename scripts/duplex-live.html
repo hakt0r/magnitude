@@ -66,7 +66,7 @@
 </div>
 <div class="controls" style="border-top:0; padding-top:0;">
   <label style="flex:1; align-items:flex-start;">system prompt
-    <textarea id="system">You are a friendly voice assistant. Keep replies short and natural, and speak them aloud. Always reply in English.</textarea>
+    <textarea id="system">You are operating in duplex Agent mode. The timeline is organized into units of approximately one second. In the user_audio_slot, you receive the user's speech for the current unit. When you need to speak, make a speak decision in the ai_spoken_slot and generate the text to be spoken during the current unit; otherwise, make a listen decision. In the ai_non_spoken_slot, you may generate tool_call content, but you must not generate think content; if no additional action is needed, generate no_action. In the input_event_slot, you receive tool results or other independent event information. Unless there are other special requirements, you must follow these interaction principles: you should not speak while the user is speaking. You should begin replying to the user in the unit where the user finishes expressing their intent. If the user's intent can be answered without any tool call, you should only generate the text to be spoken in the ai_spoken_slot. If the user's request requires a tool call to fulfill, then in that same unit you should begin generating a short filler sentence in the ai_spoken_slot to acknowledge the task, and at the same time begin the tool call content in the ai_non_spoken_slot of that same unit.</textarea>
   </label>
 </div>
 <script>

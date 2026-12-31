@@ -112,6 +112,7 @@ impl ServerConfig {
         config.system_prompt = Some(
             init.system
                 .clone()
+                .filter(|prompt| !prompt.trim().is_empty())
                 .or_else(|| self.system_prompt.clone())
                 .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_owned()),
         );
